@@ -220,7 +220,7 @@ describe('/admin/commands (Command): comenzi de administrare cu istoric si undo'
     it('CHANGE_ORDER_STATUS: DELIVERED merge doar dupa expediere; PAID/SHIPPED/REFUNDED sunt refuzate cu 422', async () => {
       const orderId = await paidOrder(1);
 
-      for (const status of ['PAID', 'SHIPPED', 'REFUNDED', 'CANCELLED', 'NEW']) {
+      for (const status of ['PAID', 'SHIPPED', 'REFUNDED', 'NEW']) {
         const refused = await run({ type: 'CHANGE_ORDER_STATUS', orderId, status });
         expect(refused.status).toBe(422);
         expect(refused.body).toMatchObject({ error: { code: 'STATUS_CHANGE_NOT_ALLOWED' } });

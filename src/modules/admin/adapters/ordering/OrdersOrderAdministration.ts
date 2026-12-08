@@ -1,4 +1,6 @@
+import { DomainError } from '../../../../shared';
 import type { Order } from '../../../ordering/domain/Order';
+import { ORDER_STATUSES } from '../../../ordering/domain/OrderTypes';
 import type { OrderAdministration as OrderingAdministration } from '../../../ordering/ports/in/OrderAdministration';
 import type { OrderAdministration, OrderOutcome } from '../../ports/out/OrderAdministration';
 
@@ -15,8 +17,12 @@ export class OrdersOrderAdministration implements OrderAdministration {
     return this.outcome(orderId, cancelled);
   }
 
-  async markDelivered(orderId: string): Promise<OrderOutcome> {
-    return this.outcome(orderId, await this.orders.markDelivered(orderId));
+  async setStatus(orderId: string, status: string): Promise<OrderOutcome> {
+    const target = ORDER_STATUSES.find((known) => known === status);
+    if (!target) {
+      throw new DomainError(`Status de comanda necunoscut: ${status}`, 'STATUS_CHANGE_NOT_ALLOWED');
+    }
+    return this.outcome(orderId, await this.orders.setStatus(orderId, target));
   }
 
   private async outcome(orderId: string, fallback: Order): Promise<OrderOutcome> {

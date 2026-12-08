@@ -105,7 +105,7 @@ describe('OrderService ca OrderSettlement', () => {
 
     it('si cand ADMIN a marcat deja REFUNDED, apelul platilor nu esueaza', async () => {
       const order = await paidAndCancelled();
-      await h.service.changeStatus(admin, order.id, 'REFUNDED');
+      await h.service.markRefunded(order.id);
 
       await expect(h.service.markRefunded(order.id)).resolves.toMatchObject({ status: 'REFUNDED' });
     });

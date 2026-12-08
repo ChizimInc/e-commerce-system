@@ -1,4 +1,5 @@
 import type { Order } from '../../domain/Order';
+import type { OrderStatus } from '../../domain/OrderTypes';
 
 /**
  * Port de intrare pentru operatiile de administrare pe care le cere modulul `admin` (comenzi admin cu istoric).
@@ -14,6 +15,10 @@ export interface OrderAdministration {
    * platita (care trece apoi in REFUNDED) si anunta clientul.
    */
   cancel(orderId: string): Promise<Order>;
-  /** SHIPPED -> DELIVERED (emite `OrderDelivered`, deci clientul e anuntat). */
-  markDelivered(orderId: string): Promise<Order>;
+  /**
+   * Muta comanda direct intr-un status, dar DOAR in unul fara efect real propriu: DELIVERED (SHIPPED -> DELIVERED, emite
+   * `OrderDelivered`) si CANCELLED (ca `cancel`). PAID, SHIPPED, REFUNDED si NEW se refuza cu `STATUS_CHANGE_NOT_ALLOWED`,
+   * fiindca se ating doar prin fluxurile lor reale (plata, expedierea, rambursarea la anulare).
+   */
+  setStatus(orderId: string, target: OrderStatus): Promise<Order>;
 }

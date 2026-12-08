@@ -22,7 +22,7 @@ import type {
 } from '../../../src/modules/admin/ports/out/OrderAdministration';
 import { InMemoryProductRepository } from '../../../src/modules/catalog/adapters/persistence/InMemoryProductRepository';
 import { ProductMaintenanceService } from '../../../src/modules/catalog/application/ProductMaintenanceService';
-import type { Principal } from '../../../src/shared';
+import { DomainError, type Principal } from '../../../src/shared';
 import { makeProduct } from '../../helpers/catalog-fixtures';
 import { SequentialIdGenerator, uuid } from '../../helpers/ids';
 import { silentLogger } from '../../helpers/silent-logger';
@@ -44,9 +44,12 @@ class FakeOrderAdministration implements OrderAdministration {
       : Promise.resolve({ orderId, status: 'REFUNDED', refunded: true });
   }
 
-  markDelivered(orderId: string): Promise<OrderOutcome> {
-    this.calls.push(`delivered:${orderId}`);
-    return Promise.resolve({ orderId, status: 'DELIVERED', refunded: false });
+  /** Regula "ce status se poate seta direct" e a modulului `ordering` (vezi OrderService.test): aici doar o refuza ca el. */
+  setStatus(orderId: string, status: string): Promise<OrderOutcome> {
+    this.calls.push(`status:${orderId}:${status}`);
+    return status === 'DELIVERED'
+      ? Promise.resolve({ orderId, status, refunded: false })
+      : Promise.reject(new DomainError('refuzat de ordering', 'STATUS_CHANGE_NOT_ALLOWED'));
   }
 }
 
@@ -162,15 +165,17 @@ describe('Comenzile de administrare (Command)', () => {
       await expect(deliver.undo({})).rejects.toMatchObject({ code: 'COMMAND_NOT_UNDOABLE' });
     });
 
-    it.each(['PAID', 'SHIPPED', 'REFUNDED', 'CANCELLED', 'NEW'])(
-      'ChangeOrderStatusCommand nu seteaza direct %s (STATUS_CHANGE_NOT_ALLOWED) si nu atinge comanda',
-      async (status) => {
-        await expect(
-          new ChangeOrderStatusCommand(orders, ORDER, status).execute(),
-        ).rejects.toMatchObject({ code: 'STATUS_CHANGE_NOT_ALLOWED' });
-        expect(orders.calls).toEqual([]);
-      },
-    );
+    it('ChangeOrderStatusCommand delega statusul modulului ordering, care decide ce se poate seta direct', async () => {
+      const delivered = await new ChangeOrderStatusCommand(orders, ORDER, 'DELIVERED').execute();
+      expect(delivered.result).toEqual({ orderId: ORDER, status: 'DELIVERED', refunded: false });
+
+      await expect(
+        new ChangeOrderStatusCommand(orders, ORDER, 'PAID').execute(),
+      ).rejects.toMatchObject({
+        code: 'STATUS_CHANGE_NOT_ALLOWED',
+      });
+      expect(orders.calls).toEqual([`status:${ORDER}:DELIVERED`, `status:${ORDER}:PAID`]);
+    });
 
     it('fiecare tip are o decizie documentata de reversibilitate, potrivita cu clasa lui', () => {
       const factory = new AdminCommandFactory(productAdmin(), orders);

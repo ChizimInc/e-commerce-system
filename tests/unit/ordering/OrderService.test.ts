@@ -210,7 +210,7 @@ describe('OrderService', () => {
     });
   });
 
-  describe('changeStatus (ADMIN, direct prin State)', () => {
+  describe('changeStatus (ADMIN, doar fara efect real; restul prin fluxurile lor)', () => {
     let order: Order;
 
     beforeEach(async () => {
@@ -219,34 +219,77 @@ describe('OrderService', () => {
     });
 
     it('parcurge ciclul de viata NEW -> PAID -> SHIPPED -> DELIVERED si il persista', async () => {
-      expect((await h.service.changeStatus(admin, order.id, 'PAID')).status).toBe('PAID');
+      expect((await h.service.markPaid(order.id)).status).toBe('PAID');
       expect((await h.service.getOrder(ana, order.id)).paidAt).not.toBeNull();
-      expect((await h.service.changeStatus(admin, order.id, 'SHIPPED')).status).toBe('SHIPPED');
+      expect((await h.service.markShipped(order.id)).status).toBe('SHIPPED');
       expect((await h.service.changeStatus(admin, order.id, 'DELIVERED')).status).toBe('DELIVERED');
       expect((await h.service.getOrder(ana, order.id)).status).toBe('DELIVERED');
     });
 
     it('o comanda platita se poate anula si apoi rambursa; una neplatita nu se ramburseaza', async () => {
-      await h.service.changeStatus(admin, order.id, 'PAID');
+      await h.service.markPaid(order.id);
       await h.service.changeStatus(admin, order.id, 'CANCELLED');
-      expect((await h.service.changeStatus(admin, order.id, 'REFUNDED')).status).toBe('REFUNDED');
+      expect((await h.service.markRefunded(order.id)).status).toBe('REFUNDED');
 
       await h.cart.addItem(ana.userId, MOUSE, 1);
       const unpaid = await h.service.placeOrder(ana, PLACE_INPUT);
       await h.service.changeStatus(admin, unpaid.id, 'CANCELLED');
-      await expect(h.service.changeStatus(admin, unpaid.id, 'REFUNDED')).rejects.toMatchObject({
+      await expect(h.service.markRefunded(unpaid.id)).rejects.toMatchObject({
         code: 'INVALID_ORDER_TRANSITION',
       });
     });
 
-    it('tranzitie invalida: INVALID_ORDER_TRANSITION, statusul ramane neschimbat', async () => {
-      await expect(h.service.changeStatus(admin, order.id, 'SHIPPED')).rejects.toMatchObject({
+    it('tranzitie invalida prin fluxurile reale: INVALID_ORDER_TRANSITION, statusul ramane neschimbat', async () => {
+      await expect(h.service.markShipped(order.id)).rejects.toMatchObject({
         code: 'INVALID_ORDER_TRANSITION',
       });
-      await expect(h.service.changeStatus(admin, order.id, 'NEW')).rejects.toMatchObject({
-        code: 'INVALID_ORDER_TRANSITION',
+      await expect(h.service.changeStatus(admin, order.id, 'DELIVERED')).rejects.toMatchObject({
+        code: 'INVALID_ORDER_TRANSITION', // NEW -> DELIVERED
       });
       expect((await h.service.getOrder(ana, order.id)).status).toBe('NEW');
+    });
+
+    describe('PAID, SHIPPED si REFUNDED nu se seteaza direct (au efecte reale)', () => {
+      it.each([
+        ['PAID', 'plata'],
+        ['SHIPPED', 'expedierea'],
+        ['REFUNDED', 'rambursarea'],
+        ['NEW', 'direct'],
+      ] as const)(
+        '%s: STATUS_CHANGE_NOT_ALLOWED, comanda ramane NEW si neplatita',
+        async (status, flow) => {
+          await expect(h.service.changeStatus(admin, order.id, status)).rejects.toMatchObject({
+            code: 'STATUS_CHANGE_NOT_ALLOWED',
+            message: expect.stringContaining(flow) as string,
+          });
+          await expect(h.service.setStatus(order.id, status)).rejects.toMatchObject({
+            code: 'STATUS_CHANGE_NOT_ALLOWED',
+          });
+          expect((await h.service.getOrder(ana, order.id)).status).toBe('NEW');
+          expect((await h.service.getOrder(ana, order.id)).paidAt).toBeNull();
+        },
+      );
+
+      it('nici dintr-o comanda platita sau expediata nu se poate "sari" la REFUNDED / SHIPPED', async () => {
+        await h.service.markPaid(order.id);
+        await expect(h.service.changeStatus(admin, order.id, 'SHIPPED')).rejects.toMatchObject({
+          code: 'STATUS_CHANGE_NOT_ALLOWED',
+        });
+        await h.service.markShipped(order.id);
+        await expect(h.service.changeStatus(admin, order.id, 'REFUNDED')).rejects.toMatchObject({
+          code: 'STATUS_CHANGE_NOT_ALLOWED',
+        });
+        expect((await h.service.getOrder(ana, order.id)).status).toBe('SHIPPED');
+      });
+
+      it('doar CANCELLED si DELIVERED se pot seta direct', async () => {
+        await h.service.markPaid(order.id);
+        await h.service.markShipped(order.id);
+        expect((await h.service.setStatus(order.id, 'DELIVERED')).status).toBe('DELIVERED');
+        await h.cart.addItem(ana.userId, MOUSE, 1);
+        const other = await h.service.placeOrder(ana, PLACE_INPUT);
+        expect((await h.service.setStatus(other.id, 'CANCELLED')).status).toBe('CANCELLED');
+      });
     });
 
     it('clientul nu poate schimba statusul (403), nici pe comanda lui', async () => {
@@ -257,15 +300,15 @@ describe('OrderService', () => {
     });
 
     it('comanda inexistenta: 404', async () => {
-      await expect(h.service.changeStatus(admin, uuid(77), 'PAID')).rejects.toMatchObject({
+      await expect(h.service.markPaid(uuid(77))).rejects.toMatchObject({
         code: 'NOT_FOUND',
       });
     });
 
     it('doi admini simultan din aceeasi stare: unul reuseste, celalalt primeste 409 ORDER_CHANGED', async () => {
-      await h.service.changeStatus(admin, order.id, 'PAID');
+      await h.service.markPaid(order.id);
       const results = await Promise.allSettled([
-        h.service.changeStatus(admin, order.id, 'SHIPPED'),
+        h.service.markShipped(order.id),
         h.service.changeStatus(admin, order.id, 'CANCELLED'),
       ]);
       expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);

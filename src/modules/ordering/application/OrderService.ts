@@ -1,4 +1,5 @@
 import {
+  DomainError,
   ForbiddenError,
   NotFoundError,
   type DomainEvent,
@@ -108,15 +109,27 @@ export class OrderService
 
   async changeStatus(principal: Principal, orderId: string, target: OrderStatus): Promise<Order> {
     if (principal.role !== 'ADMIN') throw new ForbiddenError();
-    return this.transition(orderId, target, { adminId: principal.userId });
+    return this.setStatus(orderId, target, { adminId: principal.userId });
+  }
+
+  /**
+   * Singurul drum prin care o cerere "seteaza statusul X" ajunge in ciclul de viata. PAID, SHIPPED si REFUNDED au efecte
+   * reale (banii, coletul) si se fac doar prin fluxurile lor (plata, expedierea, rambursarea la anularea unei comenzi
+   * platite): o schimbare de status fara efect ar lasa comanda intr-o stare care nu corespunde realitatii.
+   */
+  setStatus(
+    orderId: string,
+    target: OrderStatus,
+    actor: Record<string, string> = { actor: 'admin' },
+  ): Promise<Order> {
+    if (target === 'CANCELLED' || target === 'DELIVERED') {
+      return this.transition(orderId, target, actor);
+    }
+    return Promise.reject(statusChangeNotAllowed(target));
   }
 
   cancel(orderId: string): Promise<Order> {
     return this.transition(orderId, 'CANCELLED', { actor: 'admin' });
-  }
-
-  markDelivered(orderId: string): Promise<Order> {
-    return this.transition(orderId, 'DELIVERED', { actor: 'admin' });
   }
 
   find(orderId: string): Promise<Order | null> {
@@ -182,4 +195,20 @@ export class OrderService
       }),
     );
   }
+}
+
+const FLOW_OF: Partial<Record<OrderStatus, string>> = {
+  PAID: 'plata (POST /orders/:id/payment sau POST /checkout)',
+  SHIPPED: 'expedierea (POST /orders/:id/shipment)',
+  REFUNDED: 'anularea unei comenzi platite, care declanseaza rambursarea',
+};
+
+function statusChangeNotAllowed(target: OrderStatus): DomainError {
+  const flow = FLOW_OF[target];
+  return new DomainError(
+    flow
+      ? `Statusul ${target} nu se seteaza direct: se ajunge in el doar prin ${flow}`
+      : `Statusul ${target} nu se poate seta direct`,
+    'STATUS_CHANGE_NOT_ALLOWED',
+  );
 }

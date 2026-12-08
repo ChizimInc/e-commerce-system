@@ -316,14 +316,18 @@ describe('Livrari (HTTP): cost in total, cotatie, expediere, urmarire, esecuri d
       expect(published.filter((e) => e.type === 'OrderShipped')).toHaveLength(1);
     });
 
-    it('SHIPPED setat manual de ADMIN (PATCH) face expedierea prin curier 409 ORDER_ALREADY_SHIPPED', async () => {
+    it('ADMIN nu poate marca SHIPPED prin PATCH (422): fara colet nu exista SHIPPED, iar comanda se expediaza apoi normal', async () => {
       const order = await paidOrder('EXPRESS');
-      await as(admin).patch(`/orders/${order.id}/status`).send({ status: 'SHIPPED' });
 
-      const response = await ship(order.id);
+      const patch = await as(admin).patch(`/orders/${order.id}/status`).send({ status: 'SHIPPED' });
 
-      expect(response.status).toBe(409);
-      expect(response.body).toMatchObject({ error: { code: 'ORDER_ALREADY_SHIPPED' } });
+      expect(patch.status).toBe(422);
+      expect(patch.body).toMatchObject({ error: { code: 'STATUS_CHANGE_NOT_ALLOWED' } });
+      expect(await statusOf(order.id)).toBe('PAID');
+      expect((await shipmentOf(order.id)).status).toBe(404);
+
+      expect((await ship(order.id)).status).toBe(201);
+      expect(await statusOf(order.id)).toBe('SHIPPED');
     });
   });
 

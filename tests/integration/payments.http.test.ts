@@ -321,16 +321,20 @@ describe('Plati (HTTP): plata, declin, dubla plata, anulare cu rambursare, webho
       expect(published.filter((event) => event.type === 'OrderPaid')).toHaveLength(1);
     });
 
-    it('o comanda marcata PAID manual de ADMIN nu se mai plateste: 409', async () => {
+    it('ADMIN nu poate marca o comanda PAID fara plata (PATCH refuzat, 422): ramane neplatita si se plateste normal', async () => {
       const { orderId } = await placeOrder(5_000);
-      expect(
-        (await as(admin).patch(`/orders/${orderId}/status`).send({ status: 'PAID' })).status,
-      ).toBe(200);
 
-      const response = await pay(orderId);
+      const patch = await as(admin).patch(`/orders/${orderId}/status`).send({ status: 'PAID' });
 
-      expect(response.status).toBe(409);
+      expect(patch.status).toBe(422);
+      expect(patch.body).toMatchObject({ error: { code: 'STATUS_CHANGE_NOT_ALLOWED' } });
+      expect((await orderOf(orderId)).status).toBe('NEW');
+      expect((await paymentOf(orderId)).status).toBe(404);
       expect(stripe.capturedIntents()).toHaveLength(0);
+
+      expect((await pay(orderId)).status).toBe(201);
+      expect((await orderOf(orderId)).status).toBe('PAID');
+      expect(stripe.capturedIntents()).toHaveLength(1);
     });
 
     it('o comanda anulata inainte de plata nu se mai poate plati: 409 ORDER_NOT_PAYABLE', async () => {
@@ -423,19 +427,6 @@ describe('Plati (HTTP): plata, declin, dubla plata, anulare cu rambursare, webho
       expect(cancel.status).toBe(200);
       expect((await orderOf(orderId)).status).toBe('CANCELLED');
       expect(paymentResponseSchema.parse((await paymentOf(orderId)).body).status).toBe('CAPTURED');
-    });
-
-    it('o comanda marcata PAID manual (fara plata) se anuleaza fara eroare si fara rambursare', async () => {
-      const { orderId } = await placeOrder(5_000);
-      await as(admin).patch(`/orders/${orderId}/status`).send({ status: 'PAID' });
-
-      const cancel = await as(admin)
-        .patch(`/orders/${orderId}/status`)
-        .send({ status: 'CANCELLED' });
-
-      expect(cancel.status).toBe(200);
-      expect((await orderOf(orderId)).status).toBe('CANCELLED');
-      expect(stripe.issuedRefunds()).toHaveLength(0);
     });
   });
 

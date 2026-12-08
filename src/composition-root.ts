@@ -6,6 +6,7 @@ import { createPrismaClient, type PrismaClient } from './infrastructure/persiste
 import { CatalogItemLookup } from './modules/cart/adapters/catalog/CatalogItemLookup';
 import { createAdminRouter } from './modules/admin/adapters/http/admin.routes';
 import { CatalogProductAdministration } from './modules/admin/adapters/catalog/CatalogProductAdministration';
+import { CommandBackedOrderUseCases } from './modules/admin/adapters/ordering/CommandBackedOrderUseCases';
 import { OrdersOrderAdministration } from './modules/admin/adapters/ordering/OrdersOrderAdministration';
 import { InMemoryCommandHistory } from './modules/admin/adapters/persistence/InMemoryCommandHistory';
 import { PrismaCommandHistory } from './modules/admin/adapters/persistence/PrismaCommandHistory';
@@ -445,6 +446,21 @@ export function createApplication({
   });
   const shippableOrders = new OrderFulfillmentShippableOrders(orders);
 
+  // Admin: Command (B4). Operatiile de administrare sunt obiecte-comanda cu istoric auditabil si undo unde e sigur;
+  // `ordering` si `catalog` sunt vazute doar prin porturile lor de administrare (anti-corruption layers).
+  const adminCommands = new AdminCommandInvoker(
+    new AdminCommandFactory(
+      new CatalogProductAdministration(
+        new ProductMaintenanceService(repositories.products, logger.child({ module: 'catalog' })),
+      ),
+      new OrdersOrderAdministration(orders),
+    ),
+    repositories.commandHistory,
+    ids,
+    clock,
+    logger.child({ module: 'admin' }),
+  );
+
   return createApp({
     logger,
     checkDatabase,
@@ -470,7 +486,8 @@ export function createApplication({
       }),
       createCartRouter({ cart, requireAuth: authentication.requireAuth }),
       createOrdersRouter({
-        orders,
+        // PATCH /orders/:id/status trece prin comenzile de administrare (istoric auditabil; PAID/SHIPPED/REFUNDED refuzate).
+        orders: new CommandBackedOrderUseCases(orders, adminCommands),
         // Prototype (C4): re-comanda cloneaza comanda veche si o reimprospateaza cu pretul si stocul curente.
         reorder: new ReorderOrder(
           repositories.orders,
@@ -483,22 +500,7 @@ export function createApplication({
         requireAdmin: authentication.requireRole('ADMIN'),
       }),
       createAdminRouter({
-        // Command (B4): operatiile de administrare ca obiecte-comanda, cu istoric auditabil si undo unde e sigur.
-        commands: new AdminCommandInvoker(
-          new AdminCommandFactory(
-            new CatalogProductAdministration(
-              new ProductMaintenanceService(
-                repositories.products,
-                logger.child({ module: 'catalog' }),
-              ),
-            ),
-            new OrdersOrderAdministration(orders),
-          ),
-          repositories.commandHistory,
-          ids,
-          clock,
-          logger.child({ module: 'admin' }),
-        ),
+        commands: adminCommands,
         requireAdmin: authentication.requireRole('ADMIN'),
       }),
       createCheckoutRouter({

@@ -124,9 +124,11 @@ export const ordersOpenApi: OpenApiFragment = {
     '/orders/{id}/status': {
       patch: {
         tags: ['Orders'],
-        summary: 'Schimba statusul unei comenzi (ADMIN)',
+        summary: 'Schimba statusul unei comenzi, doar fara efect real (ADMIN)',
         description:
-          'Tranzitii permise: NEW->PAID, NEW->CANCELLED, PAID->SHIPPED, PAID->CANCELLED, SHIPPED->DELIVERED, CANCELLED->REFUNDED (doar daca a fost platita). Orice alta tranzitie: 422 INVALID_ORDER_TRANSITION. Dupa salvare se emit evenimentele de domeniu; anularea repune stocul (o singura data pe comanda).',
+          'Se poate seta direct doar DELIVERED (din SHIPPED) si CANCELLED (din NEW sau PAID; o comanda platita se ramburseaza si ajunge in REFUNDED, iar stocul se repune). ' +
+          'PAID, SHIPPED si REFUNDED au efecte reale (banii, coletul) si NU se seteaza de aici: 422 STATUS_CHANGE_NOT_ALLOWED; se ating doar prin plata (POST /orders/{id}/payment), expediere (POST /orders/{id}/shipment) si anulare. ' +
+          'Cererea ruleaza ca o comanda de administrare si apare in istoric (GET /admin/commands), si cand e refuzata. Orice alta tranzitie invalida: 422 INVALID_ORDER_TRANSITION.',
         security: bearerSecurity,
         parameters: [idPathParam('Id-ul comenzii')],
         requestBody: jsonBody(changeOrderStatusSchema, { status: 'PAID' }),
@@ -137,7 +139,9 @@ export const ordersOpenApi: OpenApiFragment = {
           '403': errorResponse('Nu esti ADMIN (FORBIDDEN)'),
           '404': errorResponse('Comanda nu exista'),
           '409': errorResponse('Comanda a fost modificata simultan (ORDER_CHANGED)'),
-          '422': errorResponse('Tranzitie invalida (INVALID_ORDER_TRANSITION)'),
+          '422': errorResponse(
+            'Status care nu se seteaza direct (STATUS_CHANGE_NOT_ALLOWED) sau tranzitie invalida (INVALID_ORDER_TRANSITION)',
+          ),
         },
       },
     },

@@ -83,8 +83,8 @@ describe('evenimentele comenzii', () => {
 
     it('plasarea emite OrderPlaced, iar fiecare tranzitie emite evenimentul ei, in ordine', async () => {
       const order = await h.service.placeOrder(ana, PLACE_INPUT);
-      await h.service.changeStatus(admin, order.id, 'PAID');
-      await h.service.changeStatus(admin, order.id, 'SHIPPED');
+      await h.service.markPaid(order.id);
+      await h.service.markShipped(order.id);
       await h.service.changeStatus(admin, order.id, 'DELIVERED');
 
       expect(h.published.map((e) => e.type)).toEqual([
@@ -98,9 +98,9 @@ describe('evenimentele comenzii', () => {
 
     it('anularea emite OrderCancelled, iar rambursarea OrderRefunded', async () => {
       const order = await h.service.placeOrder(ana, PLACE_INPUT);
-      await h.service.changeStatus(admin, order.id, 'PAID');
+      await h.service.markPaid(order.id);
       await h.service.changeStatus(admin, order.id, 'CANCELLED');
-      await h.service.changeStatus(admin, order.id, 'REFUNDED');
+      await h.service.markRefunded(order.id);
 
       expect(h.published.map((e) => e.type)).toEqual([
         'OrderPlaced',
@@ -118,7 +118,7 @@ describe('evenimentele comenzii', () => {
         seenInStore.push((await h.orders.findById(event.orderId))?.status ?? 'lipsa');
       });
 
-      await h.service.changeStatus(admin, order.id, 'PAID');
+      await h.service.markPaid(order.id);
 
       expect(seenInStore).toEqual(['PAID']);
     });
@@ -130,7 +130,7 @@ describe('evenimentele comenzii', () => {
       await expect(h.service.changeStatus(admin, order.id, 'DELIVERED')).rejects.toMatchObject({
         code: 'INVALID_ORDER_TRANSITION',
       });
-      await expect(h.service.changeStatus(admin, uuid(77), 'PAID')).rejects.toMatchObject({
+      await expect(h.service.markPaid(uuid(77))).rejects.toMatchObject({
         code: 'NOT_FOUND',
       });
       await expect(
@@ -142,11 +142,11 @@ describe('evenimentele comenzii', () => {
 
     it('doi admini simultan: evenimentul se emite doar pentru tranzitia care a reusit', async () => {
       const order = await h.service.placeOrder(ana, PLACE_INPUT);
-      await h.service.changeStatus(admin, order.id, 'PAID');
+      await h.service.markPaid(order.id);
       h.published.length = 0;
 
       await Promise.allSettled([
-        h.service.changeStatus(admin, order.id, 'SHIPPED'),
+        h.service.markShipped(order.id),
         h.service.changeStatus(admin, order.id, 'CANCELLED'),
       ]);
 
@@ -182,7 +182,7 @@ describe('evenimentele comenzii', () => {
       const order = await h2.service.placeOrder(ana, PLACE_INPUT);
       expect((await h2.orders.findById(order.id))?.status).toBe('NEW');
 
-      await h2.service.changeStatus(admin, order.id, 'PAID');
+      await h2.service.markPaid(order.id);
       expect((await h2.orders.findById(order.id))?.status).toBe('PAID');
     });
   });
@@ -213,11 +213,11 @@ describe('evenimentele comenzii', () => {
     it('anularea unei comenzi platite repune stocul; rambursarea ulterioara nu il repune iar', async () => {
       await h.cart.addItem(ana.userId, KEYBOARD, 2);
       const order = await h.service.placeOrder(ana, PLACE_INPUT);
-      await h.service.changeStatus(admin, order.id, 'PAID');
+      await h.service.markPaid(order.id);
       await h.service.changeStatus(admin, order.id, 'CANCELLED');
       expect(await h.stockOf(KEYBOARD)).toBe(5);
 
-      await h.service.changeStatus(admin, order.id, 'REFUNDED');
+      await h.service.markRefunded(order.id);
 
       expect(await h.stockOf(KEYBOARD)).toBe(5);
     });
@@ -294,8 +294,8 @@ describe('evenimentele comenzii', () => {
     it('comenzile care nu se anuleaza nu ating stocul', async () => {
       await h.cart.addItem(ana.userId, KEYBOARD, 2);
       const order = await h.service.placeOrder(ana, PLACE_INPUT);
-      await h.service.changeStatus(admin, order.id, 'PAID');
-      await h.service.changeStatus(admin, order.id, 'SHIPPED');
+      await h.service.markPaid(order.id);
+      await h.service.markShipped(order.id);
       await h.service.changeStatus(admin, order.id, 'DELIVERED');
       expect(await h.stockOf(KEYBOARD)).toBe(3);
     });

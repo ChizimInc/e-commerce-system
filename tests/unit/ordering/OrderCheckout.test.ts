@@ -4,7 +4,6 @@ import { makeProduct } from '../../helpers/catalog-fixtures';
 import { uuid } from '../../helpers/ids';
 import {
   PLACE_INPUT,
-  admin,
   buildOrderingHarness,
   customer,
   type HarnessOptions,
@@ -71,7 +70,7 @@ describe('plasarea comenzii cu pret calculat (Decorator in flux)', () => {
     const h = await harness({ pricing: POLICY });
     await h.cart.addItem(ana.userId, KEYBOARD, 5);
     const order = await h.service.placeOrder(ana, PLACE_INPUT);
-    const paid = await h.service.changeStatus(admin, order.id, 'PAID');
+    const paid = await h.service.markPaid(order.id);
     expect(paid.total.amount).toBe(56_525);
     expect(paid.price.discount.amount).toBe(2_500);
   });

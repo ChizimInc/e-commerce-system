@@ -66,7 +66,7 @@ npm run build && npm start   # producție (din dist/)
 | Catalog (admin)  | `POST/PATCH/DELETE /products`, `/categories`, `/bundles`                                                                  | ADMIN                                                                   |
 | Coș              | `GET /cart`, `POST /cart/items`, `PATCH /cart/items/:itemId`, `DELETE /cart/items/:itemId`, `DELETE /cart`                | autentificat                                                            |
 | Comenzi          | `POST /orders`, `GET /orders?limit=&offset=`, `GET /orders/:id`                                                           | autentificat (doar ale lui)                                             |
-| Comenzi (admin)  | `PATCH /orders/:id/status`                                                                                                | ADMIN                                                                   |
+| Comenzi (admin)  | `PATCH /orders/:id/status` (doar `DELIVERED` și `CANCELLED`, vezi [Comenzi](#comenzi-și-ciclul-de-viață))                 | ADMIN                                                                   |
 | Plăți            | `POST /orders/:id/payment`, `GET /orders/:id/payment`                                                                     | autentificat (plata: doar proprietarul; starea: proprietarul sau ADMIN) |
 | Webhook plăți    | `POST /payments/webhooks/:provider` (`stripe`, `paypal`, `cod`)                                                           | semnătură HMAC, fără token                                              |
 | Livrări          | `GET /shipping/quote`, `GET /orders/:id/shipment`                                                                         | autentificat (starea: proprietarul sau ADMIN)                           |
@@ -79,7 +79,7 @@ Detalii, scheme și exemple: Swagger UI la `/docs`.
 
 `POST /orders` creează o comandă din coșul utilizatorului (corp: `address`, `deliveryMethod`, `paymentMethod`). Prețurile și numele se **copiază** în comandă la momentul creării; stocul se scade (pentru pachete, din componente), comanda se salvează și liniile comandate se scot din coș, **într-o singură tranzacție**. Clientul vede doar comenzile lui (comanda altcuiva răspunde **404**, ca una inexistentă); ADMIN poate vedea orice comandă.
 
-Statusul se schimbă doar de ADMIN, prin `PATCH /orders/:id/status` cu `{ "status": "PAID" }` (expedierea prin curier se face prin `POST /orders/:id/shipment`, vezi [Livrări](#livrări)). Tranzițiile permise (State):
+Statusul se schimbă **numai prin fluxurile care îi produc efectul real**: `PAID` prin plată (`POST /orders/:id/payment` sau `POST /checkout`), `SHIPPED` prin expediere (`POST /orders/:id/shipment`, vezi [Livrări](#livrări)), `REFUNDED` prin anularea unei comenzi plătite (rambursarea o declanșează). Tranzițiile permise (State):
 
 ```
 NEW ──► PAID ──► SHIPPED ──► DELIVERED
@@ -88,7 +88,9 @@ NEW ──► PAID ──► SHIPPED ──► DELIVERED
  └──────────► CANCELLED
 ```
 
-Orice altă tranziție răspunde **422** cu codul `INVALID_ORDER_TRANSITION`. Metoda de livrare (`STANDARD`, `EXPRESS`, `STORE_PICKUP`) alege costul livrării (intră în total) și curierul (vezi [Livrări](#livrări)); metoda de plată (`CARD`, `PAYPAL`, `CASH_ON_DELIVERY`) alege furnizorul de plată (vezi [Plăți](#plăți)).
+Orice altă tranziție răspunde **422** cu codul `INVALID_ORDER_TRANSITION`.
+
+**`PATCH /orders/:id/status` (ADMIN) nu mai poate falsifica o stare.** Rămâne doar pentru tranzițiile fără efect financiar sau logistic propriu: `DELIVERED` (din `SHIPPED`) și `CANCELLED` (din `NEW` sau `PAID`; o comandă plătită e rambursată de abonatul evenimentului și răspunsul arată starea **finală**, `REFUNDED`). Pentru `PAID`, `SHIPPED`, `REFUNDED` și `NEW` răspunde **422** `STATUS_CHANGE_NOT_ALLOWED`, cu fluxul prin care se ajunge acolo; comanda nu se atinge. Cererea trece prin comenzile de administrare (`CHANGE_ORDER_STATUS` / `CANCEL_ORDER`), deci apare în istoricul `command_history`, și când e refuzată. Regula e și în `OrderService.changeStatus`/`setStatus`, nu doar în rută. Metoda de livrare (`STANDARD`, `EXPRESS`, `STORE_PICKUP`) alege costul livrării (intră în total) și curierul (vezi [Livrări](#livrări)); metoda de plată (`CARD`, `PAYPAL`, `CASH_ON_DELIVERY`) alege furnizorul de plată (vezi [Plăți](#plăți)).
 
 ### Preț, validare și evenimente
 
@@ -234,7 +236,7 @@ Regula dependențelor: `adapters → application → domain`; domeniul nu import
 
 ## Limitări cunoscute (Iterația 3, partea A)
 
-- **Livrarea și plata au acum module proprii** (Iterațiile 4-5); `PATCH /orders/:id/status` rămâne la ADMIN și poate marca manual `SHIPPED`, fără curier (vezi limitările Iterației 5).
+- **Livrarea și plata au acum module proprii** (Iterațiile 4-5); `PATCH /orders/:id/status` nu mai poate marca `PAID`/`SHIPPED`/`REFUNDED` (Iterația 6).
 - **Fără acțiuni ale clientului asupra comenzii**: clientul nu poate anula singur o comandă; nu există listare a tuturor comenzilor pentru ADMIN (doar detalii după id).
 - **Comanda nu păstrează istoricul tranzițiilor** (doar statusul curent și `paidAt`); auditul apare cu Command + istoric în Iterația 6.
 - **Cache-ul de produse** se invalidează la plasarea unei comenzi doar în procesul curent (vezi limitarea cache-ului local de mai sus).
@@ -260,10 +262,8 @@ Regula dependențelor: `adapters → application → domain`; domeniul nu import
 - **Fără reconciliere sau reluare automată**: o plată rămasă `PENDING` (procesul a căzut în timpul plății) blochează o nouă plată a comenzii cu **409** `PAYMENT_IN_PROGRESS`, iar una rămasă `REFUNDING` nu se mai reia singură; o rambursare refuzată de furnizor la anulare se loghează și plata rămâne `CAPTURED`, fără a fi reîncercată (nu există job de reconciliere sau outbox, ca la repunerea stocului). Un **timeout** e tratat ca eșec (`FAILED`): în realitate rezultatul e necunoscut; reluarea trimite aceleași chei de idempotență, deci un furnizor real care le respectă nu încasează de două ori. Dacă încasarea reușește, dar inserarea rezultatului în baza de date eșuează, banii rămân încasați cu plata `PENDING` (se loghează id-urile pentru reconciliere manuală).
 - **Rezultat necunoscut după timeout și rezervări fără anulare**: un timeout la _captare_ (după o autorizare reușită) lasă plata `FAILED` cu id-ul rezervării păstrat; dacă furnizorul a încasat totuși, nimic nu reconciliază automat (webhook-ul doar loghează), iar o comandă anulată apoi nu se rambursează (`wasPaid` e fals). Portul `PaymentGateway` nu are `void`/anulare a rezervării, deci o rezervare rămasă pe jumătate se eliberează doar la furnizor. Captarea la ramburs nu e idempotentă în mock (a doua confirmare dă 409).
 - **Aceeași cheie de idempotență la fiecare reluare** (`pay:<orderId>`, trimisă și furnizorului): mock-urile rețin doar succesele, dar un furnizor real poate returna din cache același refuz o perioadă; ar fi nevoie de o cheie per încercare (`pay:<orderId>:<n>`, cu contor salvat), cu aceeași cheie doar după un timeout.
-- **Răspunsul `PATCH /orders/:id/status` la o anulare plătită e „vechi”**: rambursarea rulează sincron în handlerul evenimentului și comanda e deja `REFUNDED`, dar răspunsul întoarce starea `CANCELLED` (o citire ulterioară arată `REFUNDED`).
 - **Webhook-urile doar se reconciliază**: nu schimbă starea plății sau a comenzii (sursa de adevăr e răspunsul sincron al gateway-ului); un eveniment în dezacord se loghează. Ramburs-ul nu are timestamp în semnătură (livrare reluabilă; e inofensiv, fiindcă webhook-ul nu are efecte). Endpoint-ul nu are limită de cereri.
 - **Rambursarea la ramburs și plata sunt simulate imediat**: la `CASH_ON_DELIVERY` banii se consideră încasați la plată (în realitate, la livrare); rambursarea e mereu integrală (fără rambursări parțiale).
-- **ADMIN poate încă marca manual `PAID`/`REFUNDED`** prin `PATCH /orders/:id/status`, fără plată: o comandă marcată `PAID` manual se anulează fără rambursare (avertisment în log), iar un `REFUNDED` manual nu returnează banii unei plăți existente.
 - **Fereastra de rambursare PayPal (180 de zile) se măsoară de la crearea plății**, nu de la momentul captării (nu există coloană separată); o plată reluată după un eșec își păstrează data de creare.
 - **Un singur furnizor per metodă de plată și o singură plată per comandă** (nu există plată în rate, plată parțială sau schimbarea metodei după plasare). Prag de sumă per furnizor în cenți, fără monedă (la fel ca la comenzi). Nu există listare a tuturor plăților pentru ADMIN.
 - **Modulul `payments` aduce un eveniment `OrderCancelled` doar prin numele și forma lui** (contract minim declarat în `RefundOnOrderCancelled`), fără dependență de tipurile modulului `ordering`; dacă `ordering` ar redenumi evenimentul sau câmpul `wasPaid`, compilatorul nu avertizează (testele de integrare da).
@@ -277,7 +277,6 @@ Regula dependențelor: `adapters → application → domain`; domeniul nu import
 - **Portul `CourierService` nu are anulare de colet**: dacă o comandă e anulată după ce curierul a preluat coletul, dar înainte de `SHIPPED`, coletul rămâne la curier, iar livrarea rămâne `CREATED` (eroarea tranziției ajunge la ADMIN).
 - **Fiecare `GET /orders/:id/shipment` cât timp coletul e în tranzit apelează curierul** (fără cache sau limitare): cu un curier real, cererile repetate ale clienților s-ar transforma în apeluri externe.
 - **Urmărirea se face doar la cerere** (`GET /orders/:id/shipment`), fără webhook-uri de la curier, și **nu schimbă comanda**: `DELIVERED` la curier nu trece comanda în `DELIVERED` (rămâne la ADMIN, prin `PATCH`), iar `RETURNED` nu declanșează nimic.
-- **ADMIN poate marca manual `SHIPPED`** prin `PATCH /orders/:id/status`, fără livrare prin curier (apoi `POST /orders/:id/shipment` răspunde **409** `ORDER_ALREADY_SHIPPED`).
 - **O singură livrare per comandă** (un singur colet): nu există livrare parțială, schimbarea curierului sau a adresei după expediere, anularea unei livrări, nici listare a tuturor livrărilor pentru ADMIN.
 - **Adresa și numele destinatarului se trimit curierului** (date personale, ca la orice curier real); nu se loghează, dar se păstrează în comandă.
 

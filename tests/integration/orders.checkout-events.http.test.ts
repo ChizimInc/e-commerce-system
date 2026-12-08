@@ -86,8 +86,11 @@ describe('Comenzi (HTTP): pret, validare si evenimente', () => {
   const placeOrder = (body: object = ORDER_BODY, token = ana) =>
     as(token).post('/orders').send(body);
 
+  /** PATCH doar pentru tranzitii fara efect real (CANCELLED, DELIVERED): PAID / SHIPPED / REFUNDED se ating prin fluxurile lor. */
   const setStatus = (orderId: string, status: string) =>
     as(admin).patch(`/orders/${orderId}/status`).send({ status });
+  const pay = (orderId: string) => as(ana).post(`/orders/${orderId}/payment`);
+  const ship = (orderId: string) => as(admin).post(`/orders/${orderId}/shipment`);
 
   beforeEach(async () => {
     await setup();
@@ -236,9 +239,9 @@ describe('Comenzi (HTTP): pret, validare si evenimente', () => {
     it('ciclul de viata emite OrderPlaced, OrderPaid, OrderShipped, OrderDelivered, in ordine', async () => {
       await addToCart(keyboardId, 1);
       const order = orderResponseSchema.parse((await placeOrder()).body);
-      for (const status of ['PAID', 'SHIPPED', 'DELIVERED']) {
-        expect((await setStatus(order.id, status)).status).toBe(200);
-      }
+      expect((await pay(order.id)).status).toBe(201);
+      expect((await ship(order.id)).status).toBe(201);
+      expect((await setStatus(order.id, 'DELIVERED')).status).toBe(200);
 
       expect(published.map((e) => e.type)).toEqual([
         'OrderPlaced',
@@ -260,16 +263,19 @@ describe('Comenzi (HTTP): pret, validare si evenimente', () => {
       expect(published.map((e) => e.type)).toEqual(['OrderPlaced', 'OrderCancelled']);
     });
 
-    it('anularea unei comenzi platite repune stocul; rambursarea nu il repune a doua oara', async () => {
+    it('anularea unei comenzi platite repune stocul o singura data, iar rambursarea (automata) nu il repune iar', async () => {
       await addToCart(keyboardId, 4);
       const order = orderResponseSchema.parse((await placeOrder()).body);
-      await setStatus(order.id, 'PAID');
-      await setStatus(order.id, 'CANCELLED');
-      expect(await stockOf(keyboardId)).toBe(20);
+      await pay(order.id);
 
-      expect((await setStatus(order.id, 'REFUNDED')).status).toBe(200);
+      const cancelled = await setStatus(order.id, 'CANCELLED');
 
+      // Abonatii evenimentului ramburseaza plata: comanda ajunge singura in REFUNDED, fara PATCH catre REFUNDED.
+      expect(cancelled.status).toBe(200);
+      expect(orderResponseSchema.parse(cancelled.body).status).toBe('REFUNDED');
       expect(await stockOf(keyboardId)).toBe(20);
+      expect(published.filter((e) => e.type === 'OrderCancelled')).toHaveLength(1);
+      expect(published.filter((e) => e.type === 'OrderRefunded')).toHaveLength(1);
     });
 
     it('a doua anulare a aceleiasi comenzi: 422 si stocul nu creste a doua oara', async () => {
@@ -334,7 +340,7 @@ describe('Comenzi (HTTP): pret, validare si evenimente', () => {
       expect(placed.status).toBe(201);
       const order = orderResponseSchema.parse(placed.body);
 
-      expect((await setStatus(order.id, 'PAID')).status).toBe(200);
+      expect((await pay(order.id)).status).toBe(201);
       expect(
         orderResponseSchema.parse((await as(ana).get(`/orders/${order.id}`)).body).status,
       ).toBe('PAID');

@@ -272,7 +272,7 @@ describe('Comenzi (HTTP)', () => {
     });
 
     it('CUSTOMER primeste 403, chiar pe comanda lui; statusul ramane NEW', async () => {
-      const response = await setStatus(ana, 'PAID');
+      const response = await setStatus(ana, 'CANCELLED');
       expect(response.status).toBe(403);
       expect(response.body).toMatchObject({ error: { code: 'FORBIDDEN' } });
       expect(orderResponseSchema.parse((await as(ana).get(`/orders/${orderId}`)).body).status).toBe(
@@ -280,58 +280,117 @@ describe('Comenzi (HTTP)', () => {
       );
     });
 
-    it('parcurge ciclul de viata complet: NEW -> PAID -> SHIPPED -> DELIVERED', async () => {
-      const paid = orderResponseSchema.parse((await setStatus(admin, 'PAID')).body);
+    const pay = (id = orderId) => as(ana).post(`/orders/${id}/payment`);
+    const ship = (id = orderId) => as(admin).post(`/orders/${id}/shipment`);
+    const orderOf = async (id = orderId) =>
+      orderResponseSchema.parse((await as(ana).get(`/orders/${id}`)).body);
+
+    it('parcurge ciclul de viata complet prin fluxurile reale: plata -> expediere -> PATCH DELIVERED', async () => {
+      expect((await pay()).status).toBe(201);
+      const paid = await orderOf();
       expect(paid.status).toBe('PAID');
       expect(paid.paidAt).not.toBeNull();
-      expect(orderResponseSchema.parse((await setStatus(admin, 'SHIPPED')).body).status).toBe(
-        'SHIPPED',
-      );
-      expect(orderResponseSchema.parse((await setStatus(admin, 'DELIVERED')).body).status).toBe(
-        'DELIVERED',
-      );
-      // clientul vede statusul final
-      expect(orderResponseSchema.parse((await as(ana).get(`/orders/${orderId}`)).body).status).toBe(
-        'DELIVERED',
-      );
+      expect((await ship()).status).toBe(201);
+      expect((await orderOf()).status).toBe('SHIPPED');
+
+      const delivered = await setStatus(admin, 'DELIVERED');
+
+      expect(delivered.status).toBe(200);
+      expect(orderResponseSchema.parse(delivered.body).status).toBe('DELIVERED');
+      expect((await orderOf()).status).toBe('DELIVERED'); // clientul vede statusul final
     });
 
-    it('anulare dupa plata, apoi rambursare', async () => {
-      await setStatus(admin, 'PAID');
-      expect(orderResponseSchema.parse((await setStatus(admin, 'CANCELLED')).body).status).toBe(
-        'CANCELLED',
-      );
-      expect(orderResponseSchema.parse((await setStatus(admin, 'REFUNDED')).body).status).toBe(
-        'REFUNDED',
-      );
+    it('anulare dupa plata: raspunsul arata starea FINALA (REFUNDED), plata a fost rambursata de abonat', async () => {
+      await pay();
+
+      const cancelled = await setStatus(admin, 'CANCELLED');
+
+      expect(cancelled.status).toBe(200);
+      expect(orderResponseSchema.parse(cancelled.body).status).toBe('REFUNDED');
+      expect((await orderOf()).status).toBe('REFUNDED');
     });
 
-    it.each([
-      ['SHIPPED', 'NEW -> SHIPPED'],
-      ['DELIVERED', 'NEW -> DELIVERED'],
-      ['REFUNDED', 'NEW -> REFUNDED'],
-      ['NEW', 'NEW -> NEW'],
-    ])('tranzitie invalida catre %s: 422 INVALID_ORDER_TRANSITION', async (target, text) => {
-      const response = await setStatus(admin, target);
+    it('anularea unei comenzi neplatite o lasa CANCELLED (nu exista nimic de rambursat)', async () => {
+      const cancelled = await setStatus(admin, 'CANCELLED');
+
+      expect(orderResponseSchema.parse(cancelled.body).status).toBe('CANCELLED');
+    });
+
+    describe.each([
+      ['PAID', 'plata'],
+      ['SHIPPED', 'expedierea'],
+      ['REFUNDED', 'rambursarea'],
+    ])('PATCH catre %s (are efect real: nu se seteaza direct)', (target, flow) => {
+      it('422 STATUS_CHANGE_NOT_ALLOWED, spune prin ce flux se ajunge acolo, iar comanda ramane NEW si neplatita', async () => {
+        const response = await setStatus(admin, target);
+
+        expect(response.status).toBe(422);
+        expect(response.body).toMatchObject({
+          error: {
+            code: 'STATUS_CHANGE_NOT_ALLOWED',
+            message: expect.stringContaining(flow) as string,
+          },
+        });
+        const order = await orderOf();
+        expect(order.status).toBe('NEW');
+        expect(order.paidAt).toBeNull();
+      });
+
+      it('nici dintr-o comanda platita si expediata nu se poate sari direct', async () => {
+        await pay();
+        await ship();
+
+        expect((await setStatus(admin, target)).status).toBe(422);
+        expect((await orderOf()).status).toBe('SHIPPED');
+      });
+    });
+
+    it('PATCH catre NEW: 422 STATUS_CHANGE_NOT_ALLOWED', async () => {
+      const response = await setStatus(admin, 'NEW');
+
+      expect(response.status).toBe(422);
+      expect(response.body).toMatchObject({ error: { code: 'STATUS_CHANGE_NOT_ALLOWED' } });
+    });
+
+    it('DELIVERED dintr-o comanda neexpediata: 422 INVALID_ORDER_TRANSITION', async () => {
+      const response = await setStatus(admin, 'DELIVERED');
+
       expect(response.status).toBe(422);
       expect(response.body).toMatchObject({
         error: {
           code: 'INVALID_ORDER_TRANSITION',
-          message: expect.stringContaining(text) as string,
+          message: expect.stringContaining('NEW -> DELIVERED') as string,
         },
       });
     });
 
-    it('o comanda anulata inainte de plata nu se ramburseaza', async () => {
+    it('a doua anulare a aceleiasi comenzi: 422 INVALID_ORDER_TRANSITION', async () => {
       await setStatus(admin, 'CANCELLED');
-      const response = await setStatus(admin, 'REFUNDED');
-      expect(response.status).toBe(422);
-      expect(response.body).toMatchObject({ error: { code: 'INVALID_ORDER_TRANSITION' } });
+
+      const again = await setStatus(admin, 'CANCELLED');
+
+      expect(again.status).toBe(422);
+      expect(again.body).toMatchObject({ error: { code: 'INVALID_ORDER_TRANSITION' } });
     });
 
-    it('a doua plata e respinsa (NFR4)', async () => {
+    it('o comanda platita nu se plateste a doua oara (NFR4): 409', async () => {
+      await pay();
+
+      expect((await pay()).status).toBe(409);
+    });
+
+    it('fiecare PATCH (si cel refuzat) ramane in istoricul comenzilor de administrare', async () => {
       await setStatus(admin, 'PAID');
-      expect((await setStatus(admin, 'PAID')).status).toBe(422);
+      await setStatus(admin, 'CANCELLED');
+
+      const history = (await as(admin).get('/admin/commands')).body as {
+        items: { type: string; status: string; error: { code: string } | null }[];
+      };
+
+      expect(history.items.map((c) => [c.type, c.status, c.error?.code ?? null])).toEqual([
+        ['CANCEL_ORDER', 'SUCCEEDED', null],
+        ['CHANGE_ORDER_STATUS', 'FAILED', 'STATUS_CHANGE_NOT_ALLOWED'],
+      ]);
     });
 
     it('status necunoscut sau corp gol: 400', async () => {
@@ -340,7 +399,7 @@ describe('Comenzi (HTTP)', () => {
     });
 
     it('comanda inexistenta: 404', async () => {
-      expect((await setStatus(admin, 'PAID', uuid(77))).status).toBe(404);
+      expect((await setStatus(admin, 'CANCELLED', uuid(77))).status).toBe(404);
     });
   });
 });

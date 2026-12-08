@@ -9,6 +9,9 @@ export interface OrderOutcome {
 export interface OrderAdministration {
   /** Anuleaza comanda; efectele (rambursare, repunere de stoc, notificare) sunt ale abonatilor evenimentului. */
   cancel(orderId: string): Promise<OrderOutcome>;
-  /** SHIPPED -> DELIVERED. */
-  markDelivered(orderId: string): Promise<OrderOutcome>;
+  /**
+   * Seteaza direct un status fara efect real propriu (DELIVERED). Pentru PAID / SHIPPED / REFUNDED / NEW comanda e refuzata
+   * cu `STATUS_CHANGE_NOT_ALLOWED`: regula e a modulului `ordering`, nu se dubleaza aici.
+   */
+  setStatus(orderId: string, status: string): Promise<OrderOutcome>;
 }
