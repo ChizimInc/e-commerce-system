@@ -57,6 +57,8 @@ model Product {
   priceAmount Int          @map("price_amount") // in cenți
   currency    Currency
   stock       Int
+  // false = dezactivat de ADMIN: nu apare in catalogul public si nu se mai poate comanda (stocul ramane pastrat).
+  active      Boolean      @default(true)
   categoryId  String?      @map("category_id") @db.Uuid
   category    Category?    @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   bundleItems BundleItem[]
@@ -308,4 +310,43 @@ model NotificationLog {
 
   @@index([recipientId, seq])
   @@map("notifications_log")
+}
+
+enum AdminCommandType {
+  CHANGE_PRODUCT_PRICE
+  ADJUST_STOCK
+  SET_PRODUCT_ACTIVE
+  CANCEL_ORDER
+  CHANGE_ORDER_STATUS
+}
+
+enum AdminCommandStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+}
+
+// Istoricul auditabil al comenzilor de administrare (Command): cine (actor_id), ce (type + params), cand (executed_at),
+// rezultatul si daca a fost anulata. Inregistrarea se scrie PENDING inainte de executie si se inchide dupa ea, deci o cadere
+// la mijloc ramane vizibila. reversible = comanda are undo sigur; undo_state = ce trebuie ca sa se anuleze (valorile de dinainte).
+// actor_id nu are FK: auditul trebuie sa ramana intreg chiar daca utilizatorul dispare. seq = ordinea executarii.
+model CommandHistory {
+  id           String             @id @default(uuid()) @db.Uuid
+  seq          Int                @unique @default(autoincrement())
+  actorId      String             @map("actor_id") @db.Uuid
+  type         AdminCommandType
+  params       Json
+  reversible   Boolean
+  status       AdminCommandStatus @default(PENDING)
+  result       Json?
+  undoState    Json?              @map("undo_state")
+  errorCode    String?            @map("error_code")
+  errorMessage String?            @map("error_message")
+  executedAt   DateTime           @map("executed_at")
+  finishedAt   DateTime?          @map("finished_at")
+  undoneAt     DateTime?          @map("undone_at")
+  undoneBy     String?            @map("undone_by") @db.Uuid
+  undoResult   Json?              @map("undo_result")
+
+  @@map("command_history")
 }

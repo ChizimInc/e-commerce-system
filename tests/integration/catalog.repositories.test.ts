@@ -8,6 +8,7 @@ import { InMemoryProductRepository } from '../../src/modules/catalog/adapters/pe
 import { PrismaBundleRepository } from '../../src/modules/catalog/adapters/persistence/PrismaBundleRepository';
 import { PrismaCategoryRepository } from '../../src/modules/catalog/adapters/persistence/PrismaCategoryRepository';
 import { PrismaProductRepository } from '../../src/modules/catalog/adapters/persistence/PrismaProductRepository';
+import { Money } from '../../src/shared';
 import { Bundle } from '../../src/modules/catalog/domain/Bundle';
 import { Category } from '../../src/modules/catalog/domain/Category';
 import type { BundleRepository } from '../../src/modules/catalog/ports/out/BundleRepository';
@@ -129,6 +130,129 @@ function repositoryContract(name: string, create: () => Harness, enabled = true)
         expect(await products.delete(product.id)).toBe(true);
         expect(await products.findById(product.id)).toBeNull();
         expect(await products.delete(product.id)).toBe(false);
+      });
+    });
+
+    describe('activare, modificari conditionate si ajustare atomica a stocului', () => {
+      it('pastreaza campul active (implicit true) si il exclude din cautarea publica (activeOnly)', async () => {
+        const active = await newProduct({ name: 'Activ gasit' });
+        const inactive = await newProduct({ name: 'Inactiv gasit', active: false });
+
+        expect((await products.findById(active.id))?.active).toBe(true);
+        expect((await products.findById(inactive.id))?.active).toBe(false);
+        const all = await search(`${tag} `);
+        expect(all.items.map((p) => p.id)).toEqual(
+          expect.arrayContaining([active.id, inactive.id]),
+        );
+        const onlyActive = await products.findMany({
+          query: `${tag} `,
+          activeOnly: true,
+          limit: 50,
+          offset: 0,
+        });
+        expect(onlyActive.items.map((p) => p.id)).toContain(active.id);
+        expect(onlyActive.items.map((p) => p.id)).not.toContain(inactive.id);
+        expect(onlyActive.total).toBe(onlyActive.items.length);
+      });
+
+      it('patch aplica pretul si activarea doar daca valorile asteptate se potrivesc, fara sa atinga stocul', async () => {
+        const product = await newProduct({ name: 'Patch', amount: 1_000, stock: 5 });
+
+        const outcome = await products.patch(
+          product.id,
+          { price: Money.of(1_500, 'RON'), active: false },
+          { price: product.price, active: true },
+        );
+
+        expect(outcome).toBe('APPLIED');
+        expect(await products.findById(product.id)).toMatchObject({
+          price: Money.of(1_500, 'RON'),
+          active: false,
+          stock: 5,
+        });
+      });
+
+      it('patch cu valori asteptate depasite da MISMATCH si nu schimba nimic; produs inexistent: NOT_FOUND', async () => {
+        const product = await newProduct({ name: 'Patch 2', amount: 1_000 });
+
+        expect(
+          await products.patch(
+            product.id,
+            { price: Money.of(2_000, 'RON') },
+            { price: Money.of(999, 'RON') },
+          ),
+        ).toBe('MISMATCH');
+        expect(await products.patch(product.id, { active: false }, { active: false })).toBe(
+          'MISMATCH',
+        );
+        expect(
+          await products.patch(
+            product.id,
+            { price: Money.of(2_000, 'RON') },
+            { price: Money.of(1_000, 'EUR') },
+          ),
+        ).toBe('MISMATCH');
+        expect((await products.findById(product.id))?.price.amount).toBe(1_000);
+        expect(await products.patch(randomUUID(), { active: false }, { active: true })).toBe(
+          'NOT_FOUND',
+        );
+      });
+
+      it('patch nu pierde un stoc modificat de altcineva (nu rescrie tot randul)', async () => {
+        const product = await newProduct({ name: 'Patch stoc', stock: 10 });
+        // simulam o comanda care scade stocul intre citirea produsului si patch
+        await products.adjustStock(product.id, -4);
+
+        await products.patch(product.id, { active: false }, { active: true });
+
+        expect((await products.findById(product.id))?.stock).toBe(6);
+      });
+
+      it('adjustStock aduna sau scade atomic si intoarce produsul actualizat', async () => {
+        const product = await newProduct({ name: 'Ajustare', stock: 10 });
+
+        expect((await products.adjustStock(product.id, 5))?.stock).toBe(15);
+        expect((await products.adjustStock(product.id, -15))?.stock).toBe(0);
+        expect((await products.findById(product.id))?.stock).toBe(0);
+      });
+
+      it('adjustStock refuza un stoc negativ sau peste maxim (STOCK_OUT_OF_RANGE) si nu schimba nimic', async () => {
+        const product = await newProduct({ name: 'Ajustare limite', stock: 3 });
+
+        await expect(products.adjustStock(product.id, -4)).rejects.toMatchObject({
+          code: 'STOCK_OUT_OF_RANGE',
+        });
+        await expect(products.adjustStock(product.id, 1_000_000)).rejects.toMatchObject({
+          code: 'STOCK_OUT_OF_RANGE',
+        });
+        expect((await products.findById(product.id))?.stock).toBe(3);
+      });
+
+      it('adjustStock pe un produs inexistent intoarce null', async () => {
+        expect(await products.adjustStock(randomUUID(), 1)).toBeNull();
+      });
+
+      it('ajustari concurente nu pierd actualizari (toate se aduna)', async () => {
+        const product = await newProduct({ name: 'Concurenta', stock: 0 });
+
+        await Promise.all(Array.from({ length: 10 }, () => products.adjustStock(product.id, 2)));
+
+        expect((await products.findById(product.id))?.stock).toBe(20);
+      });
+
+      it('un produs dezactivat are availableStock 0, la fel si pachetul care il contine (Composite)', async () => {
+        const a = await newProduct({ name: 'Comp A', stock: 10 });
+        const b = await newProduct({ name: 'Comp B', stock: 10 });
+        const bundle = await newBundle([
+          { productId: a.id, quantity: 1 },
+          { productId: b.id, quantity: 1 },
+        ]);
+        expect(bundle.availableStock()).toBe(10);
+
+        await products.patch(a.id, { active: false }, { active: true });
+
+        expect((await products.findById(a.id))?.availableStock()).toBe(0);
+        expect((await bundles.findById(bundle.id))?.availableStock()).toBe(0);
       });
     });
 

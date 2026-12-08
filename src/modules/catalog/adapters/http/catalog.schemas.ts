@@ -90,6 +90,7 @@ export const productResponseSchema = z.object({
   price: moneySchema,
   stock: z.int().min(0).meta({ example: 10 }),
   categoryId: z.uuid().nullable(),
+  active: z.boolean().describe('false = dezactivat de ADMIN (nu apare in catalogul public)'),
 });
 
 export const productPageResponseSchema = z.object({

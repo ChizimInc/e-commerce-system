@@ -1,8 +1,14 @@
 import type { Prisma, PrismaClient } from '../../../../infrastructure/persistence/prisma-client';
 import { orConflict } from '../../../../infrastructure/persistence/prisma-errors';
 import { Money } from '../../../../shared';
-import { Product } from '../../domain/Product';
-import type { Page, ProductFilter, ProductRepository } from '../../ports/out/ProductRepository';
+import { MAX_STOCK, Product, stockOutOfRange } from '../../domain/Product';
+import type {
+  Page,
+  PatchOutcome,
+  ProductFilter,
+  ProductPatch,
+  ProductRepository,
+} from '../../ports/out/ProductRepository';
 
 function toDomain(row: Prisma.ProductModel): Product {
   return Product.create({
@@ -12,6 +18,7 @@ function toDomain(row: Prisma.ProductModel): Product {
     price: Money.of(row.priceAmount, row.currency),
     stock: row.stock,
     categoryId: row.categoryId,
+    active: row.active,
   });
 }
 
@@ -29,6 +36,7 @@ function toRow(product: Product): Prisma.ProductUncheckedCreateInput {
     currency: product.price.currency,
     stock: product.stock,
     categoryId: product.categoryId,
+    active: product.active,
   };
 }
 
@@ -57,6 +65,7 @@ export class PrismaProductRepository implements ProductRepository {
         ],
       });
     }
+    if (filter.activeOnly) conditions.push({ active: true });
     if (filter.categoryIds) {
       conditions.push({ categoryId: { in: [...filter.categoryIds] } });
     }
@@ -92,5 +101,40 @@ export class PrismaProductRepository implements ProductRepository {
 
   countByCategories(categoryIds: readonly string[]): Promise<number> {
     return this.prisma.product.count({ where: { categoryId: { in: [...categoryIds] } } });
+  }
+
+  async patch(id: string, changes: ProductPatch, expected: ProductPatch): Promise<PatchOutcome> {
+    // Un singur UPDATE conditionat: se aplica doar daca produsul inca are valorile asteptate; restul coloanelor (stocul) nu se ating.
+    const { count } = await this.prisma.product.updateMany({
+      where: {
+        id,
+        ...(expected.price && {
+          priceAmount: expected.price.amount,
+          currency: expected.price.currency,
+        }),
+        ...(expected.active !== undefined && { active: expected.active }),
+      },
+      data: {
+        ...(changes.price && {
+          priceAmount: changes.price.amount,
+          currency: changes.price.currency,
+        }),
+        ...(changes.active !== undefined && { active: changes.active }),
+      },
+    });
+    if (count > 0) return 'APPLIED';
+    return (await this.prisma.product.count({ where: { id } })) > 0 ? 'MISMATCH' : 'NOT_FOUND';
+  }
+
+  async adjustStock(id: string, delta: number): Promise<Product | null> {
+    // Conditia e in UPDATE: stocul ramane in [0, MAX_STOCK] si la ajustari concurente cu comenzile.
+    const { count } = await this.prisma.product.updateMany({
+      where: { id, stock: { gte: Math.max(0, -delta), lte: MAX_STOCK - Math.max(0, delta) } },
+      data: { stock: { increment: delta } },
+    });
+    const row = await this.prisma.product.findUnique({ where: { id } });
+    if (!row) return null;
+    if (count === 0) throw stockOutOfRange(row.stock, delta);
+    return toDomain(row);
   }
 }

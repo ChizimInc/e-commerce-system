@@ -28,6 +28,7 @@ function toDomain(row: BundleRow): Bundle {
         price: Money.of(item.product.priceAmount, item.product.currency),
         stock: item.product.stock,
         categoryId: item.product.categoryId,
+        active: item.product.active,
       }),
       quantity: item.quantity,
     })),

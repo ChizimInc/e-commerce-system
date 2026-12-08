@@ -20,6 +20,7 @@ export function toProductResponse(product: Product): z.infer<typeof productRespo
     price: product.price.toJSON(),
     stock: product.stock,
     categoryId: product.categoryId,
+    active: product.active,
   };
 }
 

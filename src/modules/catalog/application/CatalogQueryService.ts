@@ -30,6 +30,7 @@ export class CatalogQueryService implements CatalogQueries {
     const page = await this.products.findMany({
       query: text ? text : undefined,
       categoryIds,
+      activeOnly: true,
       limit: query.limit,
       offset: query.offset,
     });
@@ -38,7 +39,8 @@ export class CatalogQueryService implements CatalogQueries {
 
   async getProduct(id: string): Promise<Product> {
     const product = await this.products.findById(id);
-    if (!product) throw new NotFoundError('Produs', id);
+    // Un produs dezactivat nu mai exista pentru public (ca unul sters).
+    if (!product?.active) throw new NotFoundError('Produs', id);
     return product;
   }
 
@@ -58,6 +60,9 @@ export class CatalogQueryService implements CatalogQueries {
   }
 
   async findItem(id: string): Promise<CatalogItem | null> {
-    return (await this.products.findById(id)) ?? (await this.bundles.findById(id));
+    const product = await this.products.findById(id);
+    // Un produs dezactivat nu se mai poate cumpara: pentru cos si comenzi e ca si cum ar fi disparut din catalog.
+    if (product) return product.active ? product : null;
+    return this.bundles.findById(id);
   }
 }

@@ -4,6 +4,14 @@ import { createApp } from './infrastructure/http/app';
 import { createAuthentication } from './infrastructure/http/authentication';
 import { createPrismaClient, type PrismaClient } from './infrastructure/persistence/prisma-client';
 import { CatalogItemLookup } from './modules/cart/adapters/catalog/CatalogItemLookup';
+import { createAdminRouter } from './modules/admin/adapters/http/admin.routes';
+import { CatalogProductAdministration } from './modules/admin/adapters/catalog/CatalogProductAdministration';
+import { OrdersOrderAdministration } from './modules/admin/adapters/ordering/OrdersOrderAdministration';
+import { InMemoryCommandHistory } from './modules/admin/adapters/persistence/InMemoryCommandHistory';
+import { PrismaCommandHistory } from './modules/admin/adapters/persistence/PrismaCommandHistory';
+import { AdminCommandFactory } from './modules/admin/application/AdminCommandFactory';
+import { AdminCommandInvoker } from './modules/admin/application/AdminCommandInvoker';
+import type { CommandHistory } from './modules/admin/ports/out/CommandHistory';
 import { createCartRouter } from './modules/cart/adapters/http/cart.routes';
 import { InMemoryCartRepository } from './modules/cart/adapters/persistence/InMemoryCartRepository';
 import { PrismaCartRepository } from './modules/cart/adapters/persistence/PrismaCartRepository';
@@ -46,6 +54,7 @@ import { PrismaOrderRepository } from './modules/ordering/adapters/persistence/P
 import { PrismaStockRestoration } from './modules/ordering/adapters/persistence/PrismaStockRestoration';
 import { OrderEventLogger } from './modules/ordering/application/OrderEventLogger';
 import { OrderService } from './modules/ordering/application/OrderService';
+import { ProductMaintenanceService } from './modules/catalog/application/ProductMaintenanceService';
 import { RestockOnOrderCancelled } from './modules/ordering/application/RestockOnOrderCancelled';
 import { chainOf } from './modules/ordering/application/validation/CheckoutValidator';
 import {
@@ -155,6 +164,8 @@ export interface Repositories {
   /** Outbox-ul canalelor simulate, care e si istoricul notificarilor clientului. */
   notificationOutbox: NotificationOutbox;
   notificationPreferences: NotificationPreferenceRepository;
+  /** Istoricul auditabil al comenzilor de administrare (Command). */
+  commandHistory: CommandHistory;
 }
 
 /** Adaptoare in-memory: pornesc fara baza de date (teste, demo rapid). */
@@ -175,6 +186,7 @@ export function createInMemoryRepositories(): Repositories {
     shipments: new InMemoryShipmentRepository(),
     notificationOutbox: new InMemoryNotificationOutbox(),
     notificationPreferences: new InMemoryNotificationPreferenceRepository(),
+    commandHistory: new InMemoryCommandHistory(),
   };
 }
 
@@ -195,6 +207,7 @@ export function createPrismaRepositories(prisma: PrismaClient): Repositories {
     shipments: new PrismaShipmentRepository(prisma),
     notificationOutbox: new PrismaNotificationOutbox(prisma),
     notificationPreferences: new PrismaNotificationPreferenceRepository(prisma),
+    commandHistory: new PrismaCommandHistory(prisma),
   };
 }
 
@@ -467,6 +480,25 @@ export function createApplication({
           orderLogger,
         ),
         requireAuth: authentication.requireAuth,
+        requireAdmin: authentication.requireRole('ADMIN'),
+      }),
+      createAdminRouter({
+        // Command (B4): operatiile de administrare ca obiecte-comanda, cu istoric auditabil si undo unde e sigur.
+        commands: new AdminCommandInvoker(
+          new AdminCommandFactory(
+            new CatalogProductAdministration(
+              new ProductMaintenanceService(
+                repositories.products,
+                logger.child({ module: 'catalog' }),
+              ),
+            ),
+            new OrdersOrderAdministration(orders),
+          ),
+          repositories.commandHistory,
+          ids,
+          clock,
+          logger.child({ module: 'admin' }),
+        ),
         requireAdmin: authentication.requireRole('ADMIN'),
       }),
       createCheckoutRouter({

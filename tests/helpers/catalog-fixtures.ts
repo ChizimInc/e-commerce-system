@@ -12,6 +12,7 @@ export function makeProduct(
     currency: Currency;
     stock: number;
     categoryId: string | null;
+    active: boolean;
   }> = {},
 ): Product {
   return Product.create({
@@ -21,6 +22,7 @@ export function makeProduct(
     price: Money.of(overrides.amount ?? 10_000, overrides.currency ?? 'RON'),
     stock: overrides.stock ?? 10,
     categoryId: overrides.categoryId ?? null,
+    active: overrides.active ?? true,
   });
 }
 

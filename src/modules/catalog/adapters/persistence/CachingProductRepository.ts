@@ -1,5 +1,11 @@
 import type { Product } from '../../domain/Product';
-import type { Page, ProductFilter, ProductRepository } from '../../ports/out/ProductRepository';
+import type {
+  Page,
+  PatchOutcome,
+  ProductFilter,
+  ProductPatch,
+  ProductRepository,
+} from '../../ports/out/ProductRepository';
 
 export interface CachingOptions {
   /** Cat timp ramane valida o intrare din cache (implicit 60 s). */
@@ -70,6 +76,7 @@ export class CachingProductRepository implements ProductRepository {
     const key = JSON.stringify([
       filter.query ?? null,
       filter.categoryIds ?? null,
+      filter.activeOnly ?? false,
       filter.limit,
       filter.offset,
     ]);
@@ -90,6 +97,22 @@ export class CachingProductRepository implements ProductRepository {
     const deleted = await this.target.delete(id);
     this.invalidate(id);
     return deleted;
+  }
+
+  async patch(id: string, changes: ProductPatch, expected: ProductPatch): Promise<PatchOutcome> {
+    try {
+      return await this.target.patch(id, changes, expected);
+    } finally {
+      this.invalidate(id);
+    }
+  }
+
+  async adjustStock(id: string, delta: number): Promise<Product | null> {
+    try {
+      return await this.target.adjustStock(id, delta);
+    } finally {
+      this.invalidate(id);
+    }
   }
 
   countByCategories(categoryIds: readonly string[]): Promise<number> {

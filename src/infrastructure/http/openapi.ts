@@ -2,6 +2,7 @@ import { cartOpenApi } from '../../modules/cart/adapters/http/cart.openapi';
 import { catalogOpenApi } from '../../modules/catalog/adapters/http/catalog.openapi';
 import { authOpenApi } from '../../modules/identity/adapters/http/auth.openapi';
 import { notificationsOpenApi } from '../../modules/notifications/adapters/http/notifications.openapi';
+import { adminOpenApi } from '../../modules/admin/adapters/http/admin.openapi';
 import { checkoutOpenApi } from '../../modules/ordering/adapters/http/checkout.openapi';
 import { ordersOpenApi } from '../../modules/ordering/adapters/http/orders.openapi';
 import { paymentsOpenApi } from '../../modules/payments/adapters/http/payments.openapi';
@@ -68,6 +69,7 @@ const fragments: readonly OpenApiFragment[] = [
   paymentsOpenApi,
   shippingOpenApi,
   notificationsOpenApi,
+  adminOpenApi,
 ];
 
 function buildDocument(parts: readonly OpenApiFragment[]): JsonObject {

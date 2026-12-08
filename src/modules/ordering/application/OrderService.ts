@@ -19,6 +19,7 @@ import type {
   OrderUseCases,
   PlaceOrderInput,
 } from '../ports/in/OrderUseCases';
+import type { OrderAdministration } from '../ports/in/OrderAdministration';
 import type { OrderFulfillment } from '../ports/in/OrderFulfillment';
 import type { OrderSettlement } from '../ports/in/OrderSettlement';
 import type { CartSource } from '../ports/out/CartSource';
@@ -33,7 +34,9 @@ import type { CheckoutLine, CheckoutValidator } from './validation/CheckoutValid
  * si, pentru modulele `payments` si `shipping`, decontarea (PAID / REFUNDED) dupa miscarea banilor, respectiv
  * expedierea (SHIPPED) dupa ce curierul a preluat coletul.
  */
-export class OrderService implements OrderUseCases, OrderSettlement, OrderFulfillment {
+export class OrderService
+  implements OrderUseCases, OrderSettlement, OrderFulfillment, OrderAdministration
+{
   /**
    * @param validation capul lantului de validare a checkout-ului (Chain of Responsibility), asamblat in
    *   composition root: verigi noi se adauga acolo, fara sa se modifice acest serviciu.
@@ -106,6 +109,14 @@ export class OrderService implements OrderUseCases, OrderSettlement, OrderFulfil
   async changeStatus(principal: Principal, orderId: string, target: OrderStatus): Promise<Order> {
     if (principal.role !== 'ADMIN') throw new ForbiddenError();
     return this.transition(orderId, target, { adminId: principal.userId });
+  }
+
+  cancel(orderId: string): Promise<Order> {
+    return this.transition(orderId, 'CANCELLED', { actor: 'admin' });
+  }
+
+  markDelivered(orderId: string): Promise<Order> {
+    return this.transition(orderId, 'DELIVERED', { actor: 'admin' });
   }
 
   find(orderId: string): Promise<Order | null> {

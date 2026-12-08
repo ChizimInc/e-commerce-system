@@ -4,7 +4,9 @@ import { InMemoryProductRepository } from '../../../src/modules/catalog/adapters
 import type { Product } from '../../../src/modules/catalog/domain/Product';
 import type {
   Page,
+  PatchOutcome,
   ProductFilter,
+  ProductPatch,
   ProductRepository,
 } from '../../../src/modules/catalog/ports/out/ProductRepository';
 import { makeProduct } from '../../helpers/catalog-fixtures';
@@ -39,6 +41,12 @@ class CountingRepository implements ProductRepository {
   }
   countByCategories(ids: readonly string[]): Promise<number> {
     return this.inner.countByCategories(ids);
+  }
+  patch(id: string, changes: ProductPatch, expected: ProductPatch): Promise<PatchOutcome> {
+    return this.inner.patch(id, changes, expected);
+  }
+  adjustStock(id: string, delta: number): Promise<Product | null> {
+    return this.inner.adjustStock(id, delta);
   }
 }
 
