@@ -24,6 +24,7 @@ function assertQuantity(quantity: number): void {
   }
 }
 
+// Pattern: Prototype (Creational) – Cart.clone(): copie profunda a cosului, cu alta identitate (re-comanda, FR11)
 /**
  * Cosul unui utilizator (agregat). Imutabil: fiecare operatie intoarce un cos nou, deci o operatie
  * respinsa (cantitate invalida, articol lipsa) nu poate lasa cosul intr-o stare partiala.
@@ -63,6 +64,15 @@ export class Cart {
 
   quantityOf(itemId: string): number {
     return this.items.find((item) => item.itemId === itemId)?.quantity ?? 0;
+  }
+
+  /** Prototype: acelasi continut (linii copiate in profunzime) sub alta identitate; originalul ramane neatins. */
+  clone(newId: string): Cart {
+    return new Cart({
+      id: newId,
+      userId: this.userId,
+      items: this.items.map((item) => ({ ...item })),
+    });
   }
 
   /** Adauga articolul sau, daca exista deja, aduna cantitatea. */

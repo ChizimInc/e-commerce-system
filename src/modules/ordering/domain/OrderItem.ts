@@ -58,6 +58,16 @@ export class OrderItem {
     });
   }
 
+  /** Copie independenta a liniei (instantaneu nou, aceleasi valori); parte din `Order.clone()`. */
+  copy(): OrderItem {
+    return OrderItem.create({
+      itemId: this.itemId,
+      name: this.name,
+      unitPrice: this.unitPrice,
+      quantity: this.quantity,
+    });
+  }
+
   lineTotal(): Money {
     return this.unitPrice.multiply(this.quantity);
   }

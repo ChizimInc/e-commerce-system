@@ -38,6 +38,7 @@ const TRANSITIONS: Record<OrderStatus, (order: Order, at: Date) => Order> = {
 };
 
 // Pattern: State (Behavioral) – contextul: Order isi delega ciclul de viata obiectului-stare curent (vezi domain/state/)
+// Pattern: Prototype (Creational) – Order.clone(): copie profunda a unei comenzi existente, cu identitate si stare noi (re-comanda, FR11)
 /**
  * Comanda (agregat). Imutabila: o tranzitie intoarce o comanda noua, deci una refuzata nu poate
  * lasa comanda intr-o stare partiala. Ciclul de viata este delegat obiectului-stare (State).
@@ -106,6 +107,19 @@ export class Order {
 
   refund(): Order {
     return this.moveTo(this.state.refund(), this.paidAt);
+  }
+
+  /**
+   * Prototype: o comanda noua, in starea NEW, cu aceeasi adresa, metode, pret si linii ca aceasta, dar fara nimic din
+   * identitatea sau istoricul ei (alt id, alta data de creare, nepatita, fara `paidAt`). Liniile sunt copiate in profunzime:
+   * modificarea clonei nu poate afecta originalul. Nu stie nimic despre structura interna a comenzii cine o cloneaza.
+   */
+  clone(newId: string, createdAt: Date): Order {
+    return new Order(
+      { ...this, id: newId, items: this.items.map((item) => item.copy()), createdAt },
+      new NewState(),
+      null,
+    );
   }
 
   /** Aplica tranzitia care duce la `target` (ex. cererea unui admin); arunca daca nu e permisa din starea curenta. */

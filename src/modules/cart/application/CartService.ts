@@ -41,6 +41,26 @@ export class CartService implements CartUseCases {
     return this.persist((await this.load(userId)).clear());
   }
 
+  async replaceItems(
+    userId: string,
+    items: readonly { itemId: string; quantity: number }[],
+    { overwrite }: { overwrite: boolean },
+  ): Promise<PricedCart> {
+    const existing = await this.carts.findByUserId(userId);
+    if (existing && !existing.isEmpty && !overwrite) {
+      throw new ConflictError(
+        'Cosul curent nu e gol: goleste-l sau cere explicit inlocuirea lui',
+        'CART_NOT_EMPTY',
+      );
+    }
+    // Sablonul valideaza liniile (cantitati, duplicate); cosul nou e o clona a lui (Prototype), cu identitatea cosului curent.
+    const template = Cart.restore({ id: this.ids.next(), userId, items });
+    for (const { itemId, quantity } of template.items) {
+      this.assertStock(await this.requireItem(itemId), quantity);
+    }
+    return this.persist(template.clone(existing?.id ?? template.id));
+  }
+
   private async load(userId: string): Promise<Cart> {
     return (await this.carts.findByUserId(userId)) ?? Cart.empty(this.ids.next(), userId);
   }

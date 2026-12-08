@@ -24,6 +24,16 @@ export const placeOrderSchema = z
 
 export const changeOrderStatusSchema = z.object({ status: z.enum(ORDER_STATUSES) }).strict();
 
+/** Corpul `POST /orders/:id/reorder` e optional; `replaceCart` permite inlocuirea unui cos curent nenul. */
+export const reorderSchema = z
+  .object({
+    replaceCart: z
+      .boolean()
+      .default(false)
+      .describe('true: inlocuieste cosul curent (altfel un cos nenul da 409 CART_NOT_EMPTY)'),
+  })
+  .strict();
+
 export const listOrdersQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
@@ -54,6 +64,29 @@ export const orderResponseSchema = z.object({
   paymentMethod: z.enum(PAYMENT_METHODS),
   createdAt: z.iso.datetime(),
   paidAt: z.iso.datetime().nullable(),
+});
+
+const reorderLineSchema = z.object({
+  itemId: z.uuid(),
+  name: z.string(),
+  availability: z.enum(['AVAILABLE', 'REDUCED', 'UNAVAILABLE']),
+  reason: z.enum(['NOT_FOUND', 'OUT_OF_STOCK']).nullable(),
+  requestedQuantity: z.int(),
+  addedQuantity: z.int().describe('Cat s-a pus in cos (limitat de stocul de acum)'),
+  previousUnitPrice: moneySchema.describe('Pretul din comanda veche'),
+  currentUnitPrice: moneySchema
+    .nullable()
+    .describe('Pretul de acum; null daca produsul a disparut'),
+  priceChanged: z.boolean(),
+});
+
+export const reorderResponseSchema = z.object({
+  sourceOrderId: z.uuid(),
+  cartCreated: z
+    .boolean()
+    .describe('false daca nicio linie nu mai e disponibila (cosul ramane neatins)'),
+  cart: z.object({ itemCount: z.int(), total: moneySchema }).nullable(),
+  lines: z.array(reorderLineSchema),
 });
 
 export const orderPageResponseSchema = z.object({

@@ -4,16 +4,20 @@ import { principalOf } from '../../../../infrastructure/http/authentication';
 import { idParamsSchema } from '../../../../infrastructure/http/common-schemas';
 import type { Order } from '../../domain/Order';
 import type { OrderPage, OrderUseCases } from '../../ports/in/OrderUseCases';
+import type { ReorderResult, ReorderUseCase } from '../../ports/in/ReorderUseCase';
 import {
   changeOrderStatusSchema,
   listOrdersQuerySchema,
   placeOrderSchema,
+  reorderSchema,
   type orderPageResponseSchema,
   type orderResponseSchema,
+  type reorderResponseSchema,
 } from './orders.schemas';
 
 export interface OrdersRouterDependencies {
   readonly orders: OrderUseCases;
+  readonly reorder: ReorderUseCase;
   /** Toate rutele comenzilor cer autentificare. */
   readonly requireAuth: RequestHandler;
   /** Garda pentru rutele de administrare (rol ADMIN). */
@@ -54,9 +58,26 @@ function toOrderPageResponse(page: OrderPage): z.infer<typeof orderPageResponseS
   };
 }
 
+function toReorderResponse(result: ReorderResult): z.infer<typeof reorderResponseSchema> {
+  return {
+    sourceOrderId: result.sourceOrderId,
+    cartCreated: result.cartCreated,
+    cart: result.cart && {
+      itemCount: result.cart.itemCount,
+      total: result.cart.total.toJSON(),
+    },
+    lines: result.lines.map((line) => ({
+      ...line,
+      previousUnitPrice: line.previousUnitPrice.toJSON(),
+      currentUnitPrice: line.currentUnitPrice?.toJSON() ?? null,
+    })),
+  };
+}
+
 /** Adaptor inbound REST pentru comenzi. Clientul vede doar comenzile lui; identitatea vine din token. */
 export function createOrdersRouter({
   orders,
+  reorder,
   requireAuth,
   requireAdmin,
 }: OrdersRouterDependencies): Router {
@@ -76,6 +97,13 @@ export function createOrdersRouter({
   router.get('/orders/:id', async (req, res) => {
     const { id } = idParamsSchema.parse(req.params);
     res.json(toOrderResponse(await orders.getOrder(principalOf(req), id)));
+  });
+
+  router.post('/orders/:id/reorder', async (req, res) => {
+    const { id } = idParamsSchema.parse(req.params);
+    const { replaceCart } = reorderSchema.parse(req.body ?? {});
+    const result = await reorder.reorder(principalOf(req), id, { overwrite: replaceCart });
+    res.json(toReorderResponse(result));
   });
 
   router.patch('/orders/:id/status', requireAdmin, async (req, res) => {

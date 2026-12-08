@@ -15,6 +15,8 @@ import {
   orderPageResponseSchema,
   orderResponseSchema,
   placeOrderSchema,
+  reorderResponseSchema,
+  reorderSchema,
 } from './orders.schemas';
 
 const unauthorized = errorResponse('Lipseste tokenul sau este invalid (UNAUTHORIZED)');
@@ -28,7 +30,11 @@ export const ordersOpenApi: OpenApiFragment = {
         'Comenzi. Ciclul de viata: NEW -> PAID -> SHIPPED -> DELIVERED; NEW/PAID -> CANCELLED; PAID anulata -> REFUNDED',
     },
   ],
-  schemas: { Order: schemaOf(orderResponseSchema), OrderPage: schemaOf(orderPageResponseSchema) },
+  schemas: {
+    Order: schemaOf(orderResponseSchema),
+    OrderPage: schemaOf(orderPageResponseSchema),
+    Reorder: schemaOf(reorderResponseSchema),
+  },
   paths: {
     '/orders': {
       post: {
@@ -86,6 +92,32 @@ export const ordersOpenApi: OpenApiFragment = {
           '400': invalid,
           '401': unauthorized,
           '404': errorResponse('Comanda nu exista sau nu este a ta'),
+        },
+      },
+    },
+    '/orders/{id}/reorder': {
+      post: {
+        tags: ['Orders'],
+        summary: 'Re-comanda: pune in cos liniile unei comenzi anterioare (Prototype)',
+        description:
+          'Cloneaza comanda anterioara si reimprospateaza fiecare linie cu pretul si stocul CURENTE din catalog (nu cele din comanda veche). Liniile fara stoc sau disparute din catalog nu intra in cos, cele cu stoc partial intra cu cantitatea disponibila, iar raspunsul le raporteaza pe toate (inclusiv schimbarile de pret). Nu plaseaza comanda: clientul continua cu POST /checkout. Un cos curent nenul da 409 CART_NOT_EMPTY, daca nu se cere `replaceCart: true`.',
+        security: bearerSecurity,
+        parameters: [idPathParam('Id-ul comenzii de repetat')],
+        requestBody: {
+          required: false,
+          content: {
+            'application/json': {
+              schema: schemaOf(reorderSchema, 'input'),
+              example: { replaceCart: false },
+            },
+          },
+        },
+        responses: {
+          '200': jsonResponse('Raportul re-comenzii', ref('Reorder')),
+          '400': invalid,
+          '401': unauthorized,
+          '404': errorResponse('Comanda nu exista sau nu este a ta'),
+          '409': errorResponse('Cosul curent nu e gol (CART_NOT_EMPTY)'),
         },
       },
     },

@@ -213,4 +213,60 @@ describe('CartService', () => {
       code: 'INSUFFICIENT_STOCK',
     });
   });
+  describe('replaceItems (Prototype: cos nou din liniile unei comenzi)', () => {
+    it('creeaza cosul din liniile date, validate pe stoc', async () => {
+      const cart = await ctx.cart.replaceItems(
+        USER,
+        [
+          { itemId: mouseId, quantity: 2 },
+          { itemId: keyboardId, quantity: 1 },
+        ],
+        { overwrite: false },
+      );
+
+      expect(cart.lines.map((l) => [l.itemId, l.quantity])).toEqual([
+        [mouseId, 2],
+        [keyboardId, 1],
+      ]);
+      expect((await ctx.cart.getCart(USER)).itemCount).toBe(3);
+    });
+
+    it('refuza o cantitate peste stoc si nu schimba cosul existent', async () => {
+      await ctx.cart.addItem(USER, keyboardId, 1);
+
+      await expect(
+        ctx.cart.replaceItems(USER, [{ itemId: mouseId, quantity: 99 }], { overwrite: true }),
+      ).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
+      expect((await ctx.cart.getCart(USER)).lines.map((l) => l.itemId)).toEqual([keyboardId]);
+    });
+
+    it('un cos nenul cere overwrite explicit (CART_NOT_EMPTY), unul gol nu', async () => {
+      await ctx.cart.replaceItems(USER, [{ itemId: mouseId, quantity: 1 }], { overwrite: false });
+
+      await expect(
+        ctx.cart.replaceItems(USER, [{ itemId: keyboardId, quantity: 1 }], { overwrite: false }),
+      ).rejects.toMatchObject({ code: 'CART_NOT_EMPTY' });
+
+      const replaced = await ctx.cart.replaceItems(USER, [{ itemId: keyboardId, quantity: 1 }], {
+        overwrite: true,
+      });
+      expect(replaced.lines.map((l) => l.itemId)).toEqual([keyboardId]);
+    });
+
+    it('refuza linii duplicate si articole inexistente', async () => {
+      await expect(
+        ctx.cart.replaceItems(
+          USER,
+          [
+            { itemId: mouseId, quantity: 1 },
+            { itemId: mouseId, quantity: 1 },
+          ],
+          { overwrite: false },
+        ),
+      ).rejects.toMatchObject({ code: 'INVALID_CART' });
+      await expect(
+        ctx.cart.replaceItems(USER, [{ itemId: uuid(4040), quantity: 1 }], { overwrite: false }),
+      ).rejects.toBeInstanceOf(NotFoundError);
+    });
+  });
 });

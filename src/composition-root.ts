@@ -33,6 +33,8 @@ import type { UserRepository } from './modules/identity/ports/out/UserRepository
 import { createCheckoutRouter } from './modules/ordering/adapters/http/checkout.routes';
 import { createOrdersRouter } from './modules/ordering/adapters/http/orders.routes';
 import { PaymentsOrderPayments } from './modules/ordering/adapters/payments/PaymentsOrderPayments';
+import { CartServiceReorderCart } from './modules/ordering/adapters/cart/CartServiceReorderCart';
+import { ReorderOrder } from './modules/ordering/application/ReorderOrder';
 import { CheckoutFacade } from './modules/ordering/application/CheckoutFacade';
 import { CartServiceSource } from './modules/ordering/adapters/cart/CartServiceSource';
 import { CatalogOrderLookup } from './modules/ordering/adapters/catalog/CatalogOrderLookup';
@@ -456,6 +458,14 @@ export function createApplication({
       createCartRouter({ cart, requireAuth: authentication.requireAuth }),
       createOrdersRouter({
         orders,
+        // Prototype (C4): re-comanda cloneaza comanda veche si o reimprospateaza cu pretul si stocul curente.
+        reorder: new ReorderOrder(
+          repositories.orders,
+          orderCatalog,
+          new CartServiceReorderCart(cart),
+          ids,
+          orderLogger,
+        ),
         requireAuth: authentication.requireAuth,
         requireAdmin: authentication.requireRole('ADMIN'),
       }),
