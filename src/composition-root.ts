@@ -30,7 +30,10 @@ import { BcryptPasswordHasher } from './modules/identity/adapters/security/Bcryp
 import { JwtTokenService } from './modules/identity/adapters/security/JwtTokenService';
 import { AuthService } from './modules/identity/application/AuthService';
 import type { UserRepository } from './modules/identity/ports/out/UserRepository';
+import { createCheckoutRouter } from './modules/ordering/adapters/http/checkout.routes';
 import { createOrdersRouter } from './modules/ordering/adapters/http/orders.routes';
+import { PaymentsOrderPayments } from './modules/ordering/adapters/payments/PaymentsOrderPayments';
+import { CheckoutFacade } from './modules/ordering/application/CheckoutFacade';
 import { CartServiceSource } from './modules/ordering/adapters/cart/CartServiceSource';
 import { CatalogOrderLookup } from './modules/ordering/adapters/catalog/CatalogOrderLookup';
 import { InMemoryOrderPlacement } from './modules/ordering/adapters/persistence/InMemoryOrderPlacement';
@@ -402,6 +405,15 @@ export function createApplication({
     { payments: repositories.payments, clock, logger: paymentLogger },
   );
   const refundPayment = new RefundPayment(repositories.payments, providers, clock, paymentLogger);
+  const payOrder = new PayOrder(
+    payableOrders,
+    repositories.payments,
+    providers,
+    refundPayment,
+    ids,
+    clock,
+    paymentLogger,
+  );
   // Abonat (Observer): o comanda platita si apoi anulata se ramburseaza si trece in REFUNDED.
   new RefundOnOrderCancelled(
     payableOrders,
@@ -447,16 +459,13 @@ export function createApplication({
         requireAuth: authentication.requireAuth,
         requireAdmin: authentication.requireRole('ADMIN'),
       }),
+      createCheckoutRouter({
+        // Facade (S2): comanda + plata intr-o singura cerere; reutilizeaza serviciile existente, fara logica noua.
+        checkout: new CheckoutFacade(orders, new PaymentsOrderPayments(payOrder), orderLogger),
+        requireAuth: authentication.requireAuth,
+      }),
       createPaymentsRouter({
-        payOrder: new PayOrder(
-          payableOrders,
-          repositories.payments,
-          providers,
-          refundPayment,
-          ids,
-          clock,
-          paymentLogger,
-        ),
+        payOrder,
         getOrderPayment: new GetOrderPayment(payableOrders, repositories.payments),
         webhooks: new HandlePaymentWebhook(providers, repositories.payments, paymentLogger),
         requireAuth: authentication.requireAuth,
