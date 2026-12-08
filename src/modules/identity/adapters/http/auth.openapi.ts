@@ -63,6 +63,8 @@ export const authOpenApi: OpenApiFragment = {
       get: {
         tags: ['Auth'],
         summary: 'Profilul utilizatorului autentificat',
+        description:
+          'Intoarce id-ul, emailul si rolul (CUSTOMER sau ADMIN) din contul asociat tokenului.',
         security: bearerSecurity,
         responses: {
           '200': jsonResponse('Utilizatorul curent', ref('User')),

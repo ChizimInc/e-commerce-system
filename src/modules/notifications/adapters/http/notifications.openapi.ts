@@ -51,6 +51,8 @@ export const notificationsOpenApi: OpenApiFragment = {
       get: {
         tags: ['Notifications'],
         summary: 'Canalele mele de notificare',
+        description:
+          'Canalele pe care primesc notificari. Pana la prima alegere se foloseste implicit EMAIL (`isDefault: true`).',
         security: bearerSecurity,
         responses: {
           '200': jsonResponse(

@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Build, lint, teste si smoke pe PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ecommerce
+          POSTGRES_PASSWORD: ecommerce
+          POSTGRES_DB: ecommerce
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ecommerce -d ecommerce"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://ecommerce:ecommerce@localhost:5432/ecommerce?schema=public
+      PORT: '3000'
+      # Costul bcrypt minim: seed-ul si smoke test-ul fac cateva zeci de hash-uri.
+      BCRYPT_ROUNDS: '4'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # Secrete de unica folosinta, generate la fiecare rulare (nu exista valori in repository).
+      - name: Genereaza secretele rularii
+        run: |
+          for name in JWT_SECRET PAYMENT_WEBHOOK_SECRET SEED_ADMIN_PASSWORD SEED_CUSTOMER_PASSWORD; do
+            value=$(openssl rand -hex 16)
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+
+      - run: npm run build
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+
+      - name: Migratii
+        run: npm run db:deploy
+
+      # Suita completa, inclusiv contractele repository-urilor pe PostgreSQL (DATABASE_URL e setat).
+      - run: npm test
+
+      - name: Seed
+        run: npm run db:seed
+
+      - name: Smoke test pe aplicatia construita
+        run: |
+          node dist/main.js > server.log 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -fsS http://localhost:3000/health > /dev/null && break
+            sleep 1
+          done
+          npm run smoke
+
+      - name: Logul serverului (la esec)
+        if: failure()
+        run: cat server.log || true

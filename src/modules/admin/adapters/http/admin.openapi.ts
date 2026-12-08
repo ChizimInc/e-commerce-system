@@ -65,6 +65,8 @@ export const adminOpenApi: OpenApiFragment = {
       get: {
         tags: ['Admin'],
         summary: 'Istoricul comenzilor de administrare (cele mai noi primele)',
+        description:
+          'Jurnalul auditabil global (cine, ce, cand, parametri, rezultat, anulata sau nu), paginat cu `limit` si `offset`; fara filtre.',
         security: bearerSecurity,
         parameters: queryParameters(listCommandsQuerySchema),
         responses: {

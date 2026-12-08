@@ -14,8 +14,10 @@ export function schemaOf(schema: z.ZodType, io: 'input' | 'output' = 'output'): 
   return z.toJSONSchema(schema, { target: 'openapi-3.0', io });
 }
 
-/** Corp JSON; `example` este exemplul afisat in Swagger UI (altfel ar folosi valorile maxime din scheme). */
+/** Corp JSON; `example` este exemplul afisat in Swagger UI (altfel ar folosi valorile maxime din scheme) si trebuie sa treaca de `schema`. */
 export function jsonBody(schema: z.ZodType, example?: unknown): JsonObject {
+  // Un exemplu pe care API-ul l-ar refuza ar strica butonul "Execute" din Swagger: il validam la incarcarea documentului.
+  if (example !== undefined) schema.parse(example);
   return {
     required: true,
     content: {

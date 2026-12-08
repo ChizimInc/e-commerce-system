@@ -1,66 +1,263 @@
 # E-commerce System
 
-Sistem de e-commerce cu arhitectură hexagonală (Ports & Adapters) și extensibilitate pentru plăți, livrări și notificări. Proiect universitar TPSS + ASS.
+Sistem de e-commerce cu **arhitectură hexagonală** (Ports & Adapters), construit pentru a fi ușor de extins cu furnizori noi de plată, curieri și canale de notificare. Proiect universitar TPSS + ASS.
 
-**Stack:** Node.js 22+, TypeScript (strict), Express, PostgreSQL 16, Prisma 7, Zod, bcrypt + JWT, Vitest, Swagger UI.
+Aplicația oferă un API REST (fără frontend, documentat în Swagger UI) cu: autentificare JWT și roluri (CUSTOMER / ADMIN), catalog cu categorii ierarhice și pachete, coș, comenzi cu ciclu de viață (`NEW → PAID → SHIPPED → DELIVERED`, plus `CANCELLED` / `REFUNDED`), plăți prin trei furnizori (Stripe, PayPal, ramburs; toți mock-uri locale), livrări prin doi curieri și ridicare din magazin, notificări pe email / SMS / push (simulate), re-comandă și operații de administrare cu istoric și undo. Sunt implementate **16 design patterns** (vezi [tabelul](#design-patterns-implementate)).
+
+**Stack:** Node.js 22+, TypeScript (strict), Express 5, PostgreSQL 16, Prisma 7, Zod, bcrypt + JWT, Vitest, Swagger UI (OpenAPI 3).
+
+## Cuprins
+
+- [Cerințe](#cerințe)
+- [Pornire rapidă](#pornire-rapidă)
+- [Configurare (`.env`)](#configurare-env)
+- [Baza de date: Docker, migrații, seed](#baza-de-date-docker-migrații-seed)
+- [Rulare](#rulare)
+- [Teste și calitatea codului](#teste-și-calitatea-codului)
+- [Smoke test](#smoke-test)
+- [Scripturile din `package.json`](#scripturile-din-packagejson)
+- [Structura proiectului](#structura-proiectului)
+- [Arhitectura hexagonală](#arhitectura-hexagonală)
+- [Utilizarea API-ului](#utilizarea-api-ului) (autentificare, endpoint-uri, comenzi, plăți, livrări, notificări, checkout, re-comandă, comenzi admin)
+- [Design patterns implementate](#design-patterns-implementate)
+- [Limitări cunoscute](#limitări-cunoscute)
+- [Licență](#licență)
 
 ## Cerințe
 
-- [Node.js](https://nodejs.org/) 22 sau mai nou
-- [Docker](https://www.docker.com/) cu Docker Compose (pentru PostgreSQL)
+- [Node.js](https://nodejs.org/) 22 sau mai nou (și `npm`, inclus)
+- [Docker](https://www.docker.com/) cu Docker Compose v2 (pentru PostgreSQL)
+- `git`
 
-## Instalare
+## Pornire rapidă
+
+Pașii de mai jos pornesc aplicația cu date demo de la zero (comenzi în bash; în PowerShell, `cp` se înlocuiește cu `Copy-Item`).
 
 ```bash
+git clone https://github.com/ChizimInc/e-commerce-system.git
+cd e-commerce-system
 npm install
-cp .env.example .env     # apoi setează JWT_SECRET (min. 32 de caractere) și SEED_ADMIN_PASSWORD
+cp .env.example .env          # PowerShell: Copy-Item .env.example .env
 ```
 
-Generarea unui secret:
+Editează `.env` și setează **obligatoriu** (parolele nu au valori implicite, iar secretele din `.env.example` sunt doar șabloane, refuzate în `production`):
+
+- `JWT_SECRET` (minim 32 de caractere), `PAYMENT_WEBHOOK_SECRET` (minim 16 caractere);
+- `SEED_ADMIN_PASSWORD` și `SEED_CUSTOMER_PASSWORD` (minim 8 caractere), parolele contului de administrator și ale clientului demo.
+
+Un secret aleatoriu se generează cu: `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`.
 
 ```bash
-node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+docker compose up -d --wait   # pornește PostgreSQL și așteaptă să fie „healthy”
+npm run db:generate           # clientul Prisma (cod generat, nu e în repository)
+npm run db:deploy             # aplică migrațiile
+npm run db:seed               # administrator, client demo, catalog și comenzi demo
+npm run dev                   # http://localhost:3000
 ```
 
-## Baza de date
+Apoi deschide <http://localhost:3000/docs> (Swagger UI), autentifică-te cu `POST /auth/login` (contul `admin@example.com` sau `client@example.com`, cu parola setată în `.env`), apasă **Authorize**, lipește `accessToken` și încearcă endpoint-urile. Pentru verificarea automată a întregului flux, vezi [Smoke test](#smoke-test).
 
-Pornește PostgreSQL (datele rămân într-un volum Docker persistent):
+## Configurare (`.env`)
+
+Toată configurarea vine din variabile de mediu, validate cu Zod la pornire (o valoare invalidă oprește aplicația cu un mesaj clar). `.env.example` conține toate variabilele, cu valori potrivite pentru dezvoltare locală.
+
+| Variabilă                                                               | Implicit                 | Rol                                                                                                                                                    |
+| ----------------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PORT`                                                                  | `3000`                   | portul HTTP                                                                                                                                            |
+| `NODE_ENV`                                                              | `development`            | `development` / `test` / `production` (în `production` valorile-șablon din `.env.example` sunt refuzate)                                               |
+| `LOG_LEVEL`                                                             | `info`                   | `debug` / `info` / `warn` / `error`                                                                                                                    |
+| `DATABASE_URL`                                                          | (obligatoriu)            | URL PostgreSQL; valoarea din `.env.example` se potrivește cu `docker-compose.yml`                                                                      |
+| `JWT_SECRET`                                                            | (obligatoriu)            | secretul de semnare JWT, minim 32 de caractere                                                                                                         |
+| `JWT_EXPIRES_IN_SECONDS`                                                | `3600`                   | valabilitatea tokenului (60..86400)                                                                                                                    |
+| `BCRYPT_ROUNDS`                                                         | `10`                     | costul bcrypt (4..15)                                                                                                                                  |
+| `AUTH_RATE_LIMIT_MAX` / `AUTH_RATE_LIMIT_WINDOW_SECONDS`                | `30` / `900`             | limita de cereri per IP pe `/auth/register` și `/auth/login` (peste ea: 429)                                                                           |
+| `VAT_PERCENT`                                                           | `19`                     | cota TVA (0 = fără TVA)                                                                                                                                |
+| `DISCOUNT_TIERS`                                                        | `50000:5,100000:10`      | praguri `cenți:procent` (de la 500.00 → 5%, de la 1000.00 → 10%); gol = fără reduceri; pragurile trebuie să fie distincte, cu procent strict crescător |
+| `SHIPPING_COUNTRIES`                                                    | `RO,MD`                  | țările de livrare (coduri ISO)                                                                                                                         |
+| `MAX_ORDER_AMOUNT_CENTS`                                                | `100000000`              | totalul maxim al unei comenzi (cenți, cel mult 2147483647)                                                                                             |
+| `FRAUD_MAX_ORDERS_PER_WINDOW` / `FRAUD_WINDOW_SECONDS`                  | `5` / `600`              | câte comenzi are voie un client într-o fereastră de timp                                                                                               |
+| `FRAUD_SUSPICIOUS_AMOUNT_CENTS`                                         | `50000000`               | peste acest total, comanda cere verificare manuală (e refuzată automat)                                                                                |
+| `PAYMENT_WEBHOOK_SECRET`                                                | (obligatoriu)            | secretul HMAC al webhook-urilor furnizorilor de plată, minim 16 caractere                                                                              |
+| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`                              | `admin@example.com` / –  | contul ADMIN creat de `npm run db:seed` (parola e obligatorie pentru seed, minim 8 caractere)                                                          |
+| `SEED_CUSTOMER_EMAIL` / `SEED_CUSTOMER_PASSWORD`                        | `client@example.com` / – | clientul demo creat de seed (parola e obligatorie pentru seed)                                                                                         |
+| `SMOKE_BASE_URL`                                                        | `http://localhost:$PORT` | adresa aplicației pornite, pentru `npm run smoke`                                                                                                      |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` / `POSTGRES_PORT` | `ecommerce` ×3 / `5432`  | opționale, citite doar de `docker-compose.yml`; dacă le schimbi, actualizează și `DATABASE_URL`                                                        |
+
+Variabilele `SEED_*` și `SMOKE_BASE_URL` nu sunt citite de aplicație, ci doar de scripturile `db:seed` și `smoke`. `.env` e în `.gitignore`: nu se urcă niciodată pe GitHub.
+
+## Baza de date: Docker, migrații, seed
 
 ```bash
-docker compose up -d
-docker compose ps        # așteaptă statusul "healthy"
+docker compose up -d --wait   # PostgreSQL 16, volum persistent, port doar pe 127.0.0.1
+docker compose ps             # statusul trebuie să fie „healthy”
+npm run db:generate           # generează clientul Prisma în src/generated (necesar după clone și după orice schimbare de schemă)
+npm run db:deploy             # aplică migrațiile existente (prisma migrate deploy), pentru rulare și CI
+npm run db:migrate            # dezvoltare: creează și aplică migrații noi după modificarea schemei (prisma migrate dev)
+npm run db:seed               # date demo (vezi mai jos)
 ```
 
-Generează clientul Prisma și aplică migrațiile:
+**Reset complet** (șterge toate datele): `docker compose down -v`, apoi din nou `docker compose up -d --wait`, `npm run db:deploy`, `npm run db:seed`.
 
-```bash
-npm run db:generate
-npm run db:migrate       # dezvoltare: creează/aplică migrații (prisma migrate dev)
-npm run db:deploy        # doar aplică migrațiile existente (prisma migrate deploy)
-npm run db:seed          # creează contul de administrator din SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD (idempotent)
-```
+### Seed (`npm run db:seed`)
+
+Seed-ul este **idempotent** (poate fi rulat de mai multe ori; ce există deja nu se recreează) și nu are parole implicite: `SEED_ADMIN_PASSWORD` și `SEED_CUSTOMER_PASSWORD` sunt obligatorii. Creează:
+
+- un administrator (`SEED_ADMIN_EMAIL`, rol ADMIN) și un client demo (`SEED_CUSTOMER_EMAIL`, rol CUSTOMER);
+- 5 categorii (una cu subcategorie: `Electronice` → `Periferice`), 14 produse cu stoc și 2 pachete (`Set birou`, `Pachet fitness`);
+- 6 comenzi ale clientului demo, în stările `NEW`, `PAID`, `SHIPPED`, `DELIVERED`, `CANCELLED` și `REFUNDED`, plătite prin cei trei furnizori (card, PayPal, ramburs), cu notificări în istoric și o comandă de administrare (reaprovizionare) în istoricul auditabil.
+
+Datele demo **nu se inserează direct în baza de date**: seed-ul pornește aplicația reală în același proces și o apelează prin HTTP (înregistrare, `POST /products`, `POST /checkout`, `POST /orders/:id/shipment`, anulare cu rambursare etc.), deci trec prin aceleași use case-uri, validări și evenimente ca în utilizarea normală. Singura scriere directă este contul ADMIN, fiindcă rolul ADMIN nu se poate cere prin API-ul public. **Nu rula seed-ul pe o bază de date reală:** adaugă un administrator și date demo oricărui `DATABASE_URL` setat. Idempotența se bazează pe nume (un produs demo dezactivat între timp nu apare în catalog, deci o nouă rulare l-ar recrea) și pe faptul că aplicația nu rulează în același timp cu seed-ul (cache-ul ei de produse, TTL 60 s, ar fi învechit). `prisma migrate reset` rulează tot acest seed (`prisma.config.ts`) și cere variabilele `SEED_*`. Comenzile demo se generează o singură dată, cât timp clientul demo nu are nicio comandă. Dacă o rulare se oprește în mijlocul lor, a doua nu le completează (clientul are deja comenzi): folosește [resetul complet](#baza-de-date-docker-migrații-seed). Pentru ca cele 6 comenzi să treacă într-un minut, seed-ul ridică limita anti-frauda de comenzi pe fereastră (doar pentru procesul lui; aplicația pornită după aceea folosește valorile din `.env`).
 
 ## Rulare
 
 ```bash
-npm run dev              # dezvoltare, cu reload automat
-npm run build && npm start   # producție (din dist/)
+npm run dev                   # dezvoltare, cu reload automat (tsx watch)
+npm run build && npm start    # producție: compilează în dist/ și pornește dist/main.js
 ```
 
 - Health check: <http://localhost:3000/health> (verifică și conexiunea la baza de date)
 - Documentație API (Swagger UI): <http://localhost:3000/docs>
+
+**Swagger UI.** Operațiile sunt grupate pe module (System, Auth, Catalog, Catalog (admin), Cart, Orders, Checkout, Payments, Shipping, Notifications, Admin). Fiecare are descriere, schema cererii și a răspunsurilor, codurile de eroare posibile (toate cu forma `{ "error": { "code", "message" } }`) și, dacă cere autentificare, lacăt (Bearer). Ca să încerci o rută protejată: execută `POST /auth/login`, copiază `accessToken`, apasă **Authorize**, lipește-l (fără prefixul `Bearer`) și execută rutele cu **Try it out**. Rutele cu `/admin`, cele de „Catalog (admin)”, `POST /orders/{id}/shipment` și `PATCH /orders/{id}/status` cer un token de ADMIN.
+
+## Teste și calitatea codului
+
+```bash
+npm test                  # suita completă (Vitest): unitare + integrare + contracte repository-uri
+npm run test:coverage     # aceeași suită, cu raport de acoperire (v8)
+npm run test:watch        # rulare continuă în dezvoltare
+npm run lint              # ESLint (typescript-eslint, reguli cu tipuri)
+npm run typecheck         # verificare TypeScript fără emitere
+npm run format:check      # Prettier (verificare); `npm run format` reformatează
+```
+
+Există două moduri de rulare ale suitei, în funcție de `DATABASE_URL` (citit din `.env` sau din mediu):
+
+- **Suita completă pe PostgreSQL** (recomandat înainte de orice commit): pornește baza de date și migrațiile, apoi rulează testele cu `DATABASE_URL` setat (cel din `.env.example` se potrivește cu Docker Compose):
+
+  ```bash
+  docker compose up -d --wait
+  npm run db:deploy
+  npm test                    # peste 2000 de teste trecute; ~10 sărite = constrângeri PostgreSQL, fără sens pe in-memory
+  ```
+
+  Testele de contract ale repository-urilor rulează atunci pe adaptoarele in-memory **și** pe PostgreSQL. Fiecare test își creează date proprii (id-uri unice) și le șterge; rularea nu strică datele din seed.
+
+- **Fără bază de date** (rapid, fără Docker): testele de integrare HTTP rulează oricum pe adaptoarele in-memory, iar părțile pe PostgreSQL se sar singure dacă `DATABASE_URL` e gol sau lipsește (în bash: `DATABASE_URL= npm test`; în PowerShell variabila goală nu ajunge, fiindcă testele reîncarcă `.env`, deci scoate temporar `DATABASE_URL` din `.env`). Rezultatul acoperă mai puțin: sunt sărite și testele de contract pe PostgreSQL.
+
+Alte garanții automate: `tests/unit/architecture.test.ts` impune regula dependențelor (domain/application/ports nu importă Express, Prisma sau alte module), iar `tests/integration/openapi.coverage.test.ts` verifică structural că **fiecare rută Express este documentată** în OpenAPI (descriere, schema răspunsurilor, răspunsuri de eroare cu schema `Error`) și că securitatea Bearer / 401 / 403 din document coincide cu comportamentul real al aplicației; exemplele de cerere din document sunt validate cu aceleași scheme ca API-ul. Dacă fiecare cod de eroare documentat poate fi întors efectiv rămâne o verificare de review, nu una automată.
+
+Fiecare pattern are cel puțin un test unitar (vezi [tabelul de patterns](#design-patterns-implementate)).
+
+### CI
+
+`.github/workflows/ci.yml` rulează pe fiecare push (`main`, `dev`) și pull request: instalare (`npm ci`), build, lint, format, typecheck, migrații și suita completă pe un serviciu PostgreSQL, apoi seed și smoke test pe aplicația construită. Secretele se generează la fiecare rulare, nu există valori în repository.
+
+## Smoke test
+
+`npm run smoke` verifică **sistemul real**: parcurge prin HTTP, față de aplicația **pornită** pe PostgreSQL, fluxul complet și afișează `PASS` / `FAIL` pe fiecare pas. Ieșire: `0` dacă toți pașii trec, `1` la primul eșec (pașii rămași apar ca `SKIP`), `2` dacă lipsește configurarea.
+
+```bash
+npm run dev                   # (sau npm run build && npm start) într-un terminal
+npm run smoke                 # în altul; folosește http://localhost:$PORT sau SMOKE_BASE_URL
+```
+
+Cere doar contul ADMIN din `.env` (`SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`, adică după `npm run db:seed`). Restul datelor le creează singur, cu nume unice: un client nou (parolă aleatorie), o categorie și un produs cu stoc 10, pe care le șterge la sfârșit. Rămân în baza de date: clientul de test și notificările lui, comenzile (API-ul nu are ștergere de comenzi), cu referințe la produsul șters, și înregistrările din istoricul comenzilor de administrare. **Rulează-l doar pe o instanță de test sau de dezvoltare**: se autentifică cu contul ADMIN din `.env` pe orice adresă pusă în `SMOKE_BASE_URL` (pe `http://` parola circulă necriptat) și creează date vizibile public pentru câteva secunde. Pașii (22):
+
+1. health (aplicația + PostgreSQL) și Swagger UI la `/docs`;
+2. client: înregistrare, login (JWT), profil; securitate (fără token 401, CUSTOMER pe rută ADMIN 403);
+3. admin: login, creare categorie și produs; catalog: căutare, detalii, arbore de categorii;
+4. coș (adăugare, modificare, total) și cotație de livrare;
+5. `POST /checkout` cu cardul: comandă `PAID`, stoc scăzut, plată `CAPTURED`, a doua plată refuzată (409);
+6. admin: expediere (`SHIPPED`, a doua expediere 409), `PATCH` care nu poate falsifica `PAID` (422), apoi `DELIVERED`;
+7. notificări: cele 4 ale comenzii (plasată, plătită, expediată, livrată);
+8. a doua comandă anulată de admin: rambursare (`REFUNDED`), stoc repus, 4 notificări;
+9. re-comandă din comanda anulată, apoi checkout; istoricul clientului (3 comenzi);
+10. comandă admin `CHANGE_PRODUCT_PRICE`, apoi `undo` (prețul revine, a doua anulare 409), verificare în istoric; curățenie.
+
+Testul presupune configurația implicită a aplicației: țara `RO` în `SHIPPING_COUNTRIES`, cel puțin 3 comenzi permise pe fereastra anti-fraudă și un `VAT_PERCENT` / `DISCOUNT_TIERS` care nu fac ca un total să cadă exact pe sumele speciale ale mock-urilor (666.01 - 666.04). Fiecare rulare consumă 3 cereri din limita de pe `/auth` (30 / 15 minute per IP, implicit), deci aproximativ 10 rulări la rând; dacă o atingi (429), așteaptă sau mărește `AUTH_RATE_LIMIT_MAX`.
+
+## Scripturile din `package.json`
+
+| Script                  | Ce face                                                          |
+| ----------------------- | ---------------------------------------------------------------- |
+| `npm run dev`           | pornește aplicația cu reload automat (`tsx watch src/main.ts`)   |
+| `npm run build`         | `prisma generate` + compilare TypeScript în `dist/`              |
+| `npm start`             | rulează aplicația compilată (`node dist/main.js`)                |
+| `npm test`              | `prisma generate` + suita completă Vitest                        |
+| `npm run test:watch`    | Vitest în mod continuu                                           |
+| `npm run test:coverage` | suita cu raport de acoperire                                     |
+| `npm run lint`          | ESLint                                                           |
+| `npm run typecheck`     | `tsc --noEmit`                                                   |
+| `npm run format`        | Prettier, rescrie fișierele                                      |
+| `npm run format:check`  | Prettier, doar verifică                                          |
+| `npm run db:generate`   | generează clientul Prisma în `src/generated`                     |
+| `npm run db:migrate`    | `prisma migrate dev`: creează și aplică migrații (dezvoltare)    |
+| `npm run db:deploy`     | `prisma migrate deploy`: aplică migrațiile existente             |
+| `npm run db:seed`       | administrator, client demo, catalog și comenzi demo (idempotent) |
+| `npm run smoke`         | smoke test pe aplicația pornită (vezi [Smoke test](#smoke-test)) |
+
+## Structura proiectului
+
+```
+.
+├── .github/workflows/ci.yml   # CI: build, lint, teste pe PostgreSQL, seed, smoke
+├── docker-compose.yml         # PostgreSQL 16 pentru dezvoltare
+├── .env.example               # toate variabilele de mediu, documentate
+├── prisma/
+│   ├── schema.prisma          # modelul de date (bani în cenți, integer)
+│   ├── migrations/            # câte o migrație per etapă (init, catalog, cart, ordering, payments, ...)
+│   └── seed.ts                # administrator + date demo, prin aplicația reală
+├── scripts/
+│   ├── smoke.ts               # smoke test pe sistemul pornit
+│   └── lib/api-client.ts      # client HTTP minimal, folosit de seed și smoke
+├── src/
+│   ├── shared/                # Money, erori de domeniu, Principal/Role, EventBus, Logger (fără dependențe externe)
+│   ├── modules/               # identity, catalog, cart, ordering, payments, shipping, notifications, admin
+│   │   └── <modul>/{domain,application,ports,adapters}
+│   ├── infrastructure/        # adaptoare transversale: http/ (app Express, autentificare, OpenAPI), persistence/ (client Prisma)
+│   ├── composition-root.ts    # asamblarea dependențelor (DI manual): singurul loc care alege implementările concrete
+│   ├── config.ts              # variabile de mediu validate cu Zod
+│   └── main.ts                # punct de intrare
+└── tests/
+    ├── unit/                  # pe module + testul de arhitectură
+    ├── integration/           # HTTP (in-memory), contracte repository-uri (in-memory și PostgreSQL), acoperirea OpenAPI
+    └── helpers/               # aplicația de test, fixture-uri
+```
+
+| Modul           | Responsabilitate                                                            |
+| --------------- | --------------------------------------------------------------------------- |
+| `identity`      | utilizatori, înregistrare și login (bcrypt, JWT), roluri                    |
+| `catalog`       | produse, categorii ierarhice, pachete, stoc; citire publică și administrare |
+| `cart`          | coșul de cumpărături, total calculat, validare de stoc                      |
+| `ordering`      | comenzi, ciclul de viață, preț, validare, checkout, re-comandă              |
+| `payments`      | plata și rambursarea prin furnizori, webhook-uri                            |
+| `shipping`      | cost de livrare, expediere prin curieri, urmărire                           |
+| `notifications` | notificări la schimbarea statusului, pe canalele alese de client            |
+| `admin`         | operații de administrare ca obiecte-comandă, cu istoric auditabil și undo   |
+
+## Arhitectura hexagonală
+
+Un sistem de e-commerce depinde de servicii externe care se schimbă des (procesatori de plăți, curieri, furnizori de email sau SMS) și trebuie să rămână testabil. Arhitectura hexagonală (Ports & Adapters) pune **logica de business în centru** (`domain` și `application`) și o izolează de exterior prin **porturi** (interfețe TypeScript); fiecare tehnologie concretă (Express, Prisma/PostgreSQL, mock-urile Stripe/PayPal, curierii, canalele de notificare) este un **adaptor** care implementează un port. Regula dependențelor este `adapters → application → domain`: domeniul nu importă Express, Prisma sau SDK-uri, iar un test automat o impune.
+
+De ce această alegere: (1) **extensibilitate**: un furnizor de plată, un curier sau un canal nou înseamnă o fabrică și un adaptor nou, fără modificarea domeniului; (2) **testabilitate**: același cod rulează cu adaptoare in-memory în teste (suita rapidă, fără bază de date) și cu Prisma/PostgreSQL în producție, iar aceleași teste de contract validează ambele; (3) **mentenabilitate**: modulele au responsabilități clare și comunică între ele doar prin porturi și anti-corruption layers; (4) **puncte de intrare multiple**: REST azi, CLI (seed, smoke) sau altceva mâine, peste aceleași use case-uri. Alternativele respinse: arhitectura pe straturi (straturile de jos ajung să dicteze domeniul) și microservicii (cost operațional disproporționat); monolitul modular poate fi spart ulterior în servicii pe aceleași granițe. Asamblarea dependențelor se face manual, într-un singur loc, în [composition-root.ts](src/composition-root.ts).
+
+## Utilizarea API-ului
+
+Referința completă (scheme, exemple, toate codurile de eroare) este în Swagger UI la `/docs`; mai jos sunt regulile de comportament pe module.
 
 ### Autentificare (JWT) și roluri
 
 1. `POST /auth/register` creează un cont **CUSTOMER** (rolul nu se poate alege; conturile **ADMIN** se creează doar prin `npm run db:seed`).
 2. `POST /auth/login` întoarce `accessToken`; în Swagger UI îl pui în butonul **Authorize**, iar cu curl în antetul `Authorization: Bearer <token>`.
 3. Operațiile de administrare ale catalogului cer rolul ADMIN: fără token răspund **401**, cu un CUSTOMER **403**.
-4. `/auth/register` și `/auth/login` au o limită de cereri per IP (`AUTH_RATE_LIMIT_MAX` într-o fereastră de `AUTH_RATE_LIMIT_WINDOW_SECONDS`), peste care răspund **429**. În spatele unui reverse proxy, configurează `trust proxy` în Express, altfel toți clienții apar cu IP-ul proxy-ului.
+4. `/auth/register` și `/auth/login` au o limită de cereri per IP (`AUTH_RATE_LIMIT_MAX` într-o fereastră de `AUTH_RATE_LIMIT_WINDOW_SECONDS`), peste care răspund **429**. În spatele unui reverse proxy, aplicația ar trebui să aibă `trust proxy` activat în Express (nu este configurabil acum, cere o modificare de cod), altfel toți clienții apar cu IP-ul proxy-ului.
 
 ### Endpoint-uri
 
 | Zonă             | Rută                                                                                                                            | Acces                                                                   |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Sistem           | `GET /health`, `GET /docs` (Swagger UI)                                                                                         | public                                                                  |
 | Auth             | `POST /auth/register`, `POST /auth/login`, `GET /auth/me`                                                                       | public / public / autentificat                                          |
 | Catalog (citire) | `GET /products?q=&categoryId=&limit=&offset=`, `GET /products/:id`, `GET /categories`, `GET /bundles`, `GET /bundles/:id`       | public                                                                  |
 | Catalog (admin)  | `POST/PATCH/DELETE /products`, `/categories`, `/bundles`                                                                        | ADMIN                                                                   |
@@ -198,140 +395,98 @@ Operațiile ADMIN sunt obiecte-comandă (`AdminCommand`: `execute()` și, unde e
 
 `PATCH /orders/:id/status` rulează tot ca o comandă de administrare (vezi [Comenzi](#comenzi-și-ciclul-de-viață)): apare în istoric, și când e refuzat.
 
-### Configurare comenzi (variabile de mediu)
+## Design patterns implementate
 
-| Variabilă                                              | Implicit            | Rol                                                                                                                                                    |
-| ------------------------------------------------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `VAT_PERCENT`                                          | `19`                | cota TVA (0 = fără TVA)                                                                                                                                |
-| `DISCOUNT_TIERS`                                       | `50000:5,100000:10` | praguri `cenți:procent` (de la 500.00 → 5%, de la 1000.00 → 10%); gol = fără reduceri; pragurile trebuie să fie distincte, cu procent strict crescător |
-| `SHIPPING_COUNTRIES`                                   | `RO,MD`             | țările de livrare (coduri ISO)                                                                                                                         |
-| `MAX_ORDER_AMOUNT_CENTS`                               | `100000000`         | totalul maxim al unei comenzi (cenți, cel mult 2147483647)                                                                                             |
-| `FRAUD_MAX_ORDERS_PER_WINDOW` / `FRAUD_WINDOW_SECONDS` | `5` / `600`         | câte comenzi are voie un client într-o fereastră de timp                                                                                               |
-| `FRAUD_SUSPICIOUS_AMOUNT_CENTS`                        | `50000000`          | peste acest total, comanda cere verificare manuală (e refuzată automat)                                                                                |
-| `PAYMENT_WEBHOOK_SECRET`                               | (obligatoriu)       | secretul HMAC al webhook-urilor furnizorilor de plată (minim 16 caractere; valoarea din `.env.example` e refuzată în producție)                        |
+Sunt implementate **16 patterns** (4 creaționale, 6 structurale, 6 comportamentale); fiecare clasă de pattern are un comentariu `// Pattern: <nume> (<categorie>) – <rol>` la început și cel puțin un test unitar. Singleton nu se numără ca pattern.
 
-## Teste și calitatea codului
+| #   | Categorie      | Pattern                 | Modul                                             | Unde și ce rezolvă (fișierele principale)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --- | -------------- | ----------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C1  | Creațional     | Factory Method          | `notifications`                                   | `NotificationChannelFactory` declară `createChannel()`, iar subclasele creează canalul (email / SMS / push) ales la runtime; codul client nu cunoaște clasa concretă. [NotificationChannelFactory.ts](src/modules/notifications/domain/NotificationChannelFactory.ts), [channelFactories.ts](src/modules/notifications/adapters/channels/channelFactories.ts), [NotificationChannels.ts](src/modules/notifications/application/NotificationChannels.ts)                                                                                                                                   |
+| C2  | Creațional     | Abstract Factory        | `payments`                                        | `PaymentProviderFactory` creează familia compatibilă gateway + procesor de rambursări + verificator de webhook pentru fiecare furnizor, fără a le amesteca. [PaymentProviderFactory.ts](src/modules/payments/ports/out/PaymentProviderFactory.ts), [StripeFactory.ts](src/modules/payments/adapters/providers/stripe/StripeFactory.ts), [PayPalFactory.ts](src/modules/payments/adapters/providers/paypal/PayPalFactory.ts), [CashOnDeliveryFactory.ts](src/modules/payments/adapters/providers/cod/CashOnDeliveryFactory.ts)                                                             |
+| C3  | Creațional     | Builder                 | `ordering`                                        | `OrderBuilder` construiește o comandă pas cu pas (client, articole, adresă, livrare, plată, preț) și validează la `build()`, listând tot ce lipsește. [OrderBuilder.ts](src/modules/ordering/domain/OrderBuilder.ts)                                                                                                                                                                                                                                                                                                                                                                      |
+| C4  | Creațional     | Prototype               | `ordering`                                        | `Order.clone()` / `Cart.clone()` fac o copie profundă pentru re-comandă (FR11), fără ca apelantul să cunoască structura internă. [Order.ts](src/modules/ordering/domain/Order.ts), [Cart.ts](src/modules/cart/domain/Cart.ts), [ReorderOrder.ts](src/modules/ordering/application/ReorderOrder.ts)                                                                                                                                                                                                                                                                                        |
+| S1  | Structural     | Adapter                 | `payments`, `shipping`                            | Adaptoare peste API-uri externe mock cu interfețe incompatibile, aduse la porturile `PaymentGateway` / `CourierService`. [StripeGateway.ts](src/modules/payments/adapters/providers/stripe/StripeGateway.ts), [PayPalGateway.ts](src/modules/payments/adapters/providers/paypal/PayPalGateway.ts), [CashOnDeliveryGateway.ts](src/modules/payments/adapters/providers/cod/CashOnDeliveryGateway.ts), [FastCourierAdapter.ts](src/modules/shipping/adapters/couriers/fast/FastCourierAdapter.ts), [PostOfficeAdapter.ts](src/modules/shipping/adapters/couriers/post/PostOfficeAdapter.ts) |
+| S2  | Structural     | Facade                  | `ordering`                                        | `CheckoutFacade` este singura interfață peste coș → validare → preț → plasare → plată → evenimente (`POST /checkout`), fără logică de business proprie. [CheckoutFacade.ts](src/modules/ordering/application/CheckoutFacade.ts)                                                                                                                                                                                                                                                                                                                                                           |
+| S3  | Structural     | Decorator               | `ordering`                                        | Prețul se compune din decoratori: `BasePrice` → `DiscountDecorator` → `ShippingDecorator` → `VatDecorator`, combinabili dinamic. [PriceCalculator.ts](src/modules/ordering/domain/pricing/PriceCalculator.ts), [PricingPolicy.ts](src/modules/ordering/domain/pricing/PricingPolicy.ts)                                                                                                                                                                                                                                                                                                   |
+| S4  | Structural     | Proxy                   | `catalog`                                         | `CachingProductRepository` (proxy cu cache, NFR6) și `AuthorizationProxy` (proxy de protecție pentru operațiile de admin, NFR5), fără a modifica obiectele reale. [CachingProductRepository.ts](src/modules/catalog/adapters/persistence/CachingProductRepository.ts), [AuthorizationProxy.ts](src/modules/catalog/application/AuthorizationProxy.ts)                                                                                                                                                                                                                                     |
+| S5  | Structural     | Composite               | `catalog`                                         | `Product` (frunză) și `Bundle` (compus, recursiv) implementează `CatalogItem` (`getPrice()`, stoc): produsele și pachetele se tratează uniform. [CatalogItem.ts](src/modules/catalog/domain/CatalogItem.ts), [Product.ts](src/modules/catalog/domain/Product.ts), [Bundle.ts](src/modules/catalog/domain/Bundle.ts)                                                                                                                                                                                                                                                                       |
+| S6  | Structural     | Bridge                  | `notifications`                                   | Abstracția `Notification` (`OrderStatusNotification`, `PromoNotification`) separată de implementorul `NotificationChannel` (email / SMS / push): fără clase per combinație tip × canal. [Notification.ts](src/modules/notifications/domain/Notification.ts), [NotificationChannel.ts](src/modules/notifications/domain/NotificationChannel.ts), [channels/](src/modules/notifications/adapters/channels)                                                                                                                                                                                  |
+| B1  | Comportamental | Strategy                | `shipping`                                        | `ShippingCostStrategy` (`StandardShipping`, `ExpressShipping`, `StorePickup`) alese la runtime de `ShippingCostCalculator` după metoda de livrare. [ShippingCostStrategy.ts](src/modules/shipping/domain/ShippingCostStrategy.ts)                                                                                                                                                                                                                                                                                                                                                         |
+| B2  | Comportamental | State                   | `ordering`                                        | `Order` deleagă ciclul de viață obiectelor-stare (`NewState`, `PaidState`, `ShippedState`, `DeliveredState`, `CancelledState`, `RefundedState`); tranzițiile invalide sunt refuzate fără `if/switch` mari. [state/](src/modules/ordering/domain/state), [Order.ts](src/modules/ordering/domain/Order.ts)                                                                                                                                                                                                                                                                                  |
+| B3  | Comportamental | Observer                | `shared`, `ordering`, `payments`, `notifications` | Magistrala `EventBus` decuplează modulele: `OrderService` publică evenimente, iar abonații repun stocul, rambursează și notifică clientul. [InMemoryEventBus.ts](src/shared/events/InMemoryEventBus.ts), [RestockOnOrderCancelled.ts](src/modules/ordering/application/RestockOnOrderCancelled.ts), [RefundOnOrderCancelled.ts](src/modules/payments/application/RefundOnOrderCancelled.ts), [OrderStatusNotifier.ts](src/modules/notifications/application/OrderStatusNotifier.ts)                                                                                                       |
+| B4  | Comportamental | Command                 | `admin`                                           | Operațiile de administrare sunt obiecte-comandă (`execute()` / `undo()`), rulate de un invocator care păstrează istoricul auditabil; operațiile cu efecte externe sunt marcate neanulabile. [AdminCommand.ts](src/modules/admin/domain/AdminCommand.ts), [commands/](src/modules/admin/application/commands), [AdminCommandInvoker.ts](src/modules/admin/application/AdminCommandInvoker.ts)                                                                                                                                                                                              |
+| B5  | Comportamental | Chain of Responsibility | `ordering`                                        | Validarea checkout-ului: `StockValidator → AddressValidator → AmountLimitValidator → FraudCheckValidator`; verigile se adaugă sau se reordonează în composition root. [validation/](src/modules/ordering/application/validation), [composition-root.ts](src/composition-root.ts)                                                                                                                                                                                                                                                                                                          |
+| B6  | Comportamental | Template Method         | `payments`                                        | `AbstractPaymentProcessor.process()` fixează fluxul `validate → authorize → capture → record`; subclasele (`Stripe`, `PayPal`, `CashOnDelivery`) dau doar pașii specifici. [AbstractPaymentProcessor.ts](src/modules/payments/application/AbstractPaymentProcessor.ts), [processors/](src/modules/payments/application/processors)                                                                                                                                                                                                                                                        |
 
-```bash
-npm test                 # teste unitare + de integrare (Vitest)
-npm run lint             # ESLint
-npm run typecheck        # verificare TypeScript fără emitere
-npm run format           # Prettier
-```
+Patternurile arhitecturale (Ports & Adapters, Repository, Dependency Injection prin composition root, Domain Events) nu intră în numărătoare.
 
-Testele de integrare HTTP rulează pe adaptoarele in-memory (fără bază de date). Testele de contract ale repository-urilor rulează pe in-memory **și** pe PostgreSQL, dar partea de PostgreSQL doar dacă `DATABASE_URL` este setat (din `.env`) și PostgreSQL este pornit.
+## Limitări cunoscute
 
-## Structură
+Proiectul este o demonstrație academică: ce urmează sunt decizii și compromisuri asumate, grupate pe teme.
 
-```
-src/
-├── shared/              # Money, erori de domeniu, Principal/Role, IdGenerator, Logger (fără dependențe externe)
-├── modules/             # catalog, cart, ordering, payments, shipping, notifications, identity, admin
-│   └── <modul>/{domain,application,ports,adapters}
-├── infrastructure/      # adaptoare transversale: http/ (app Express, autentificare, OpenAPI), persistence/ (client Prisma)
-├── composition-root.ts  # asamblarea dependențelor (DI manual)
-└── main.ts              # punct de intrare
-prisma/                  # schema și migrațiile
-tests/{unit,integration}
-```
+**Securitate și acces**
 
-Regula dependențelor: `adapters → application → domain`; domeniul nu importă Express, Prisma sau SDK-uri externe.
+- Tokenurile JWT **nu se pot revoca** și poartă rolul în ele: o schimbare de rol are efect abia după expirare (maxim 24 h, implicit 1 h).
+- Limita de cereri există doar pe `/auth/register` și `/auth/login` (în memoria procesului); endpoint-ul de webhook nu are limită. În spatele unui reverse proxy ar trebui activat `trust proxy` în Express (nu este configurabil acum, cere o modificare de cod), altfel toți clienții apar cu IP-ul proxy-ului.
+- Erorile Prisma neașteptate se loghează cu mesajul lor, care poate conține argumentele interogării (inclusiv adresa de livrare): în producție logurile trebuie tratate ca date personale. Adresa și numele destinatarului se trimit curierului (ca la orice curier real) și se păstrează în comandă.
 
-## Design patterns implementate până acum
+**Date, cache și concurență**
 
-| Pattern                                                                                                                                                                                                       | Categorie      | Fișier                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Composite (`Product` frunză, `Bundle` compus, ambele `CatalogItem`)                                                                                                                                           | Structural     | [Product.ts](src/modules/catalog/domain/Product.ts), [Bundle.ts](src/modules/catalog/domain/Bundle.ts)                                                                                                                                                                                                                                                                                                                                                           |
-| Proxy cu cache (`CachingProductRepository`)                                                                                                                                                                   | Structural     | [CachingProductRepository.ts](src/modules/catalog/adapters/persistence/CachingProductRepository.ts)                                                                                                                                                                                                                                                                                                                                                              |
-| Proxy de protecție (`AuthorizationProxy`)                                                                                                                                                                     | Structural     | [AuthorizationProxy.ts](src/modules/catalog/application/AuthorizationProxy.ts)                                                                                                                                                                                                                                                                                                                                                                                   |
-| Builder (`OrderBuilder`)                                                                                                                                                                                      | Creațional     | [OrderBuilder.ts](src/modules/ordering/domain/OrderBuilder.ts)                                                                                                                                                                                                                                                                                                                                                                                                   |
-| State (`NewState`, `PaidState`, `ShippedState`, `DeliveredState`, `CancelledState`, `RefundedState`)                                                                                                          | Comportamental | [state/](src/modules/ordering/domain/state)                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Decorator (`BasePrice` → `DiscountDecorator` → `ShippingDecorator` → `VatDecorator`)                                                                                                                          | Structural     | [PriceCalculator.ts](src/modules/ordering/domain/pricing/PriceCalculator.ts)                                                                                                                                                                                                                                                                                                                                                                                     |
-| Chain of Responsibility (`StockValidator` → `AddressValidator` → `AmountLimitValidator` → `FraudCheckValidator`)                                                                                              | Comportamental | [validation/](src/modules/ordering/application/validation)                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Observer (`InMemoryEventBus` + abonații `OrderEventLogger`, `RestockOnOrderCancelled`, `RefundOnOrderCancelled`, `OrderStatusNotifier`)                                                                       | Comportamental | [InMemoryEventBus.ts](src/shared/events/InMemoryEventBus.ts), [RestockOnOrderCancelled.ts](src/modules/ordering/application/RestockOnOrderCancelled.ts), [RefundOnOrderCancelled.ts](src/modules/payments/application/RefundOnOrderCancelled.ts), [OrderStatusNotifier.ts](src/modules/notifications/application/OrderStatusNotifier.ts)                                                                                                                         |
-| Template Method (`AbstractPaymentProcessor` + `StripePaymentProcessor`, `PayPalPaymentProcessor`, `CashOnDeliveryPaymentProcessor`)                                                                           | Comportamental | [AbstractPaymentProcessor.ts](src/modules/payments/application/AbstractPaymentProcessor.ts), [processors/](src/modules/payments/application/processors)                                                                                                                                                                                                                                                                                                          |
-| Abstract Factory (`PaymentProviderFactory` → `StripeFactory`, `PayPalFactory`, `CashOnDeliveryFactory`)                                                                                                       | Creațional     | [PaymentProviderFactory.ts](src/modules/payments/ports/out/PaymentProviderFactory.ts), [StripeFactory.ts](src/modules/payments/adapters/providers/stripe/StripeFactory.ts), [PayPalFactory.ts](src/modules/payments/adapters/providers/paypal/PayPalFactory.ts), [CashOnDeliveryFactory.ts](src/modules/payments/adapters/providers/cod/CashOnDeliveryFactory.ts)                                                                                                |
-| Adapter (`StripeGateway`, `PayPalGateway`, `CashOnDeliveryGateway` peste API-uri de plată mock diferite; `FastCourierAdapter`, `PostOfficeAdapter` peste API-uri de curier mock diferite → `CourierService`)  | Structural     | [StripeGateway.ts](src/modules/payments/adapters/providers/stripe/StripeGateway.ts), [PayPalGateway.ts](src/modules/payments/adapters/providers/paypal/PayPalGateway.ts), [CashOnDeliveryGateway.ts](src/modules/payments/adapters/providers/cod/CashOnDeliveryGateway.ts), [FastCourierAdapter.ts](src/modules/shipping/adapters/couriers/fast/FastCourierAdapter.ts), [PostOfficeAdapter.ts](src/modules/shipping/adapters/couriers/post/PostOfficeAdapter.ts) |
-| Strategy (`ShippingCostStrategy`: `StandardShipping`, `ExpressShipping`, `StorePickup`; context `ShippingCostCalculator`)                                                                                     | Comportamental | [ShippingCostStrategy.ts](src/modules/shipping/domain/ShippingCostStrategy.ts)                                                                                                                                                                                                                                                                                                                                                                                   |
-| Factory Method (`NotificationChannelFactory` → `EmailChannelFactory`, `SmsChannelFactory`, `PushChannelFactory`, cu `createChannel()`)                                                                        | Creațional     | [NotificationChannelFactory.ts](src/modules/notifications/domain/NotificationChannelFactory.ts), [channelFactories.ts](src/modules/notifications/adapters/channels/channelFactories.ts)                                                                                                                                                                                                                                                                          |
-| Bridge (abstracția `Notification`: `OrderStatusNotification`, `PromoNotification` × implementorul `NotificationChannel`: `EmailChannel`, `SmsChannel`, `PushChannel`)                                         | Structural     | [Notification.ts](src/modules/notifications/domain/Notification.ts), [NotificationChannel.ts](src/modules/notifications/domain/NotificationChannel.ts), [channels/](src/modules/notifications/adapters/channels)                                                                                                                                                                                                                                                 |
-| Facade (`CheckoutFacade`: coș → validare → preț → plasare → plată, peste serviciile existente)                                                                                                                | Structural     | [CheckoutFacade.ts](src/modules/ordering/application/CheckoutFacade.ts)                                                                                                                                                                                                                                                                                                                                                                                          |
-| Prototype (`Order.clone()`, `Cart.clone()`: copie profundă pentru re-comandă)                                                                                                                                 | Creațional     | [Order.ts](src/modules/ordering/domain/Order.ts), [Cart.ts](src/modules/cart/domain/Cart.ts), [ReorderOrder.ts](src/modules/ordering/application/ReorderOrder.ts)                                                                                                                                                                                                                                                                                                |
-| Command (`AdminCommand` + `ChangeProductPriceCommand`, `AdjustStockCommand`, `SetProductActiveCommand`, `CancelOrderCommand`, `ChangeOrderStatusCommand`; invocator `AdminCommandInvoker` cu istoric și undo) | Comportamental | [AdminCommand.ts](src/modules/admin/domain/AdminCommand.ts), [commands/](src/modules/admin/application/commands), [AdminCommandInvoker.ts](src/modules/admin/application/AdminCommandInvoker.ts)                                                                                                                                                                                                                                                                 |
-
-## Limitări cunoscute (Iterațiile 1-2)
-
-- **Tokenurile JWT nu se pot revoca** și poartă rolul în ele: o schimbare de rol are efect abia după expirare (maxim 24 h, implicit 1 h).
-- **Cache-ul de produse este local procesului** (`CachingProductRepository`, TTL 60 s): cu mai multe instanțe, citirile pot fi învechite până la expirare.
-- **Coșul folosește „ultima scriere câștigă”**: două modificări simultane ale aceluiași coș se pot suprapune (fără versionare optimistă).
-- **Verificările de integritate din administrare** (ciclu de categorii, nume unic pe nivel) sunt citire-apoi-scriere, fără constrângeri în baza de date; conflictele de tip cheie străină sau unicitate sunt traduse în **409**, dar două cereri concurente pot trece amândouă de verificarea de ciclu.
-- `GET /categories`, `GET /bundles` nu sunt paginate (volum mic de date așteptat).
+- Cache-ul de produse este **local procesului** (TTL 60 s): cu mai multe instanțe, citirile și prețul copiat în comandă pot fi învechite până la 60 s.
+- Coșul folosește „ultima scriere câștigă”: modificări simultane ale coșului (inclusiv în paralel cu plasarea unei comenzi) se pot suprapune; plasarea în sine nu pierde date (un coș modificat între timp oprește comanda cu 409 `CART_CHANGED`).
+- Verificările de integritate din administrarea catalogului (ciclu de categorii, nume unic pe nivel) sunt citire-apoi-scriere, fără constrângeri în baza de date; conflictele de cheie străină sau unicitate se traduc în 409. `PATCH /products` rescrie tot rândul (inclusiv stocul), deci poate suprascrie o ajustare concurentă.
+- `GET /categories` și `GET /bundles` nu sunt paginate, iar ADMIN nu are liste globale de comenzi, plăți, livrări sau notificări (doar detalii după id și istoricul comenzilor de administrare, fără filtre).
 - Pachetele imbricate există în domeniu (Composite recursiv), dar se salvează doar pachete formate din produse simple.
+- Referințele din comandă către produs sau pachet nu au cheie străină (comanda își păstrează numele și prețul copiate). Comenzile salvate se reconstruiesc cu aceleași validări ca la creare: o limită înăsprită ulterior ar cere migrare.
+- Totalul unei comenzi e limitat la 21.474.836,47 (cât încape într-un `INTEGER` PostgreSQL); peste limită comanda e refuzată cu 422.
+- Pragurile de reducere, limitele de sumă și tarifele sunt în cenți, **fără monedă**; există o singură cotă TVA și o singură treaptă de reducere (cea mai mare atinsă), fără cupoane. Tarifele de livrare sunt în cod (`STANDARD_SHIPPING_RATES`), nu în configurare; produsele nu au greutate (numărul de bucăți ține loc de ea).
 
-## Limitări cunoscute (Iterația 3, partea A)
+**Comenzi și checkout**
 
-- **Livrarea și plata au acum module proprii** (Iterațiile 4-5); `PATCH /orders/:id/status` nu mai poate marca `PAID`/`SHIPPED`/`REFUNDED` (Iterația 6).
-- **Fără acțiuni ale clientului asupra comenzii**: clientul nu poate anula singur o comandă; nu există listare a tuturor comenzilor pentru ADMIN (doar detalii după id).
-- **Comanda nu păstrează istoricul tranzițiilor** (doar statusul curent și `paidAt`); operațiile ADMIN au din Iterația 6 un istoric auditabil (`command_history`), dar tranzițiile cauzate de plată, expediere sau rambursare nu sunt înregistrate acolo.
-- **Cache-ul de produse** se invalidează la plasarea unei comenzi doar în procesul curent (vezi limitarea cache-ului local de mai sus).
-- **Totalul unei comenzi e limitat la 21.474.836,47** (ce încape într-un `INTEGER` PostgreSQL); peste limită comanda e refuzată cu **422**. Limita se aplică și subtotalului, reducerii, TVA și totalului final (după TVA).
-- **Coșul rămâne „ultima scriere câștigă”**: dacă același utilizator modifică coșul în paralel cu plasarea comenzii, un articol deja comandat poate reapărea în coș; la o nouă comandă stocul se scade din nou. Plasarea în sine nu pierde date (coșul modificat între timp oprește comanda cu **409** `CART_CHANGED`).
-- **Prețul copiat în comandă vine din catalog (cache local, TTL 60 s)**: cu mai multe instanțe, un preț schimbat de ADMIN poate fi copiat cu întârziere de până la 60 s.
-- **Comenzile salvate se reconstruiesc cu aceleași validări ca la creare**: o limită înăsprită ulterior ar putea face ilizibile comenzile vechi (la schimbarea limitelor e nevoie de migrare).
-- **Erorile Prisma neașteptate se loghează cu mesajul lor**, care poate conține argumentele interogării (inclusiv adresa de livrare); în producție logurile trebuie tratate ca date personale.
-- **Referințele din comandă către produs/pachet nu au cheie străină** (produsul poate fi șters ulterior; comanda își păstrează numele și prețul copiate).
+- Clientul nu poate anula singur o comandă (doar ADMIN). Comanda nu păstrează istoricul tranzițiilor (doar statusul curent și `paidAt`); identitatea adminului apare în `command_history`, nu în logul tranzițiilor.
+- Checkout nu e atomic peste comandă și plată: dacă plata eșuează (402), comanda rămâne `NEW` cu stocul rezervat și nu expiră singură. `POST /checkout` nu are cheie de idempotență (o repetare după un timeout de rețea găsește coșul gol, nu comandă de două ori, dar clientul nu află rezultatul inițial decât citind comenzile).
+- Anti-frauda este „best effort”: o comandă peste pragul suspect e refuzată (nu intră într-o coadă de verificare), iar numărătoarea comenzilor recente nu e blocată împreună cu plasarea, deci cereri simultane pot depăși limita. `AddressValidator` verifică doar țara. Ordinea erorilor: formatul adresei și limita `INTEGER` se verifică înaintea lanțului (un coș cu stoc insuficient și adresă invalidă răspunde 422, nu 409).
+- Re-comanda nu rezervă nimic (prețul și stocul se verifică din nou la checkout); un produs dezactivat apare ca indisponibil.
 
-## Limitări cunoscute (Iterația 3, partea B)
+**Evenimente și consistență (Observer)**
 
-- **Repunerea stocului nu e atomică cu anularea și nu are reluare**: evenimentele sunt în proces, fără outbox. Dacă procesul sau baza de date cad între salvarea anulării și repunere, comanda rămâne `CANCELLED` (iar `CANCELLED → CANCELLED` e invalid), deci stocul nu se mai repune singur; eșecul se loghează la nivel `error` cu id-ul comenzii. Repunerea e idempotentă, deci poate fi reluată oricând în siguranță (un job de reconciliere pe comenzile `CANCELLED` fără înregistrare în `order_stock_restorations` rămâne de făcut).
-- **Repunerea stocului se calculează din catalogul de la momentul anulării** (`stockRequirements()`), nu din ce s-a scăzut la plasare: dacă un pachet s-a schimbat între comandă și anulare, se repune după compoziția nouă (stocul poate rămâne ușor în plus sau în minus); un articol șters între timp e sărit (avertisment în log). Corect ar fi să se salveze deducerile la plasare (`order_stock_deductions`). Stocul repus este plafonat la maximul din catalog (1.000.000).
-- **Pragurile de reducere și limitele de sumă sunt în cenți, fără monedă** (aceeași valoare pentru RON, EUR și USD); o singură cotă de TVA pentru toate produsele, prețurile din catalog fiind fără TVA; reducerea are o singură treaptă (cea mai mare atinsă), fără cupoane sau reduceri pe client. Costul de livrare intră în preț din Iterația 5 (`ShippingDecorator`).
-- **Verificarea anti-fraudă e simplă și „best effort”**: o comandă peste pragul suspect e refuzată (nu intră într-o coadă de verificare manuală), iar numărătoarea comenzilor recente se face înainte de plasare, fără blocare comună cu aceasta, deci cereri simultane ale aceluiași client pot depăși limita. Nu e o garanție, ci un prag moale.
-- **`AddressValidator` verifică doar țara** (listă configurabilă); nu validează orașul sau codul poștal. **Ordinea erorilor**: formatul adresei și depășirea limitei `INTEGER` se verifică la construirea comenzii, înaintea lanțului; deci un coș cu stoc insuficient și adresă invalidă răspunde **422** `INVALID_ADDRESS`, nu 409.
-- **Notificările există din Iterația 5** (vezi [Notificări](#notificări)). Comenzile create înainte de migrarea `pricing_and_restock` au `discount` și `vat` 0.
+- Evenimentele sunt în proces, **fără outbox și fără reluare**: dacă procesul sau baza de date cad între salvarea unei tranziții și efectele ei (repunerea stocului, rambursarea, notificarea), efectul se pierde și nu există job de reconciliere. Repunerea stocului și rambursarea sunt idempotente, deci pot fi reluate manual în siguranță; erorile se loghează cu id-ul comenzii.
+- Stocul se repune după catalogul de la momentul anulării (nu după deducerile salvate la plasare) și e plafonat la maximul din catalog.
+- Ordinea abonaților contează: notificările trebuie înregistrate înaintea rambursării (în composition root), altfel „banii au fost returnați” ar apărea înaintea „anulată”. Notificările rulează în handlerul evenimentului, deci un canal lent întârzie răspunsul HTTP.
+- Modulul `payments` aduce evenimentul `OrderCancelled` doar prin nume și formă (contract minim): o redenumire în `ordering` nu e prinsă de compilator, ci de testele de integrare.
 
-## Limitări cunoscute (Iterația 4)
+**Plăți (mock-uri)**
 
-- **Furnizorii de plată sunt mock-uri în memorie**: nu fac apeluri de rețea și **nu păstrează starea între porniri** (tranzacțiile, capturile, rambursările). Plățile din PostgreSQL rămân, dar o plată încasată înainte de o repornire nu mai poate fi rambursată de mock (furnizorul „nu o cunoaște”): rambursarea eșuează (502), iar plata revine în `CAPTURED`. Un singur secret (`PAYMENT_WEBHOOK_SECRET`) semnează webhook-urile tuturor furnizorilor mock (o semnătură Stripe validă e și semnătură COD validă pentru corpul `t.corp`, dar acela nu are formatul COD, deci pică la 422); webhook-urile nu se deduplică pe `eventId` (nu au efecte). Un webhook fără `Content-Type: application/json` primește 403 (corp gol), nu 415.
-- **Fără reconciliere sau reluare automată**: o plată rămasă `PENDING` (procesul a căzut în timpul plății) blochează o nouă plată a comenzii cu **409** `PAYMENT_IN_PROGRESS`, iar una rămasă `REFUNDING` nu se mai reia singură; o rambursare refuzată de furnizor la anulare se loghează și plata rămâne `CAPTURED`, fără a fi reîncercată (nu există job de reconciliere sau outbox, ca la repunerea stocului). Un **timeout** e tratat ca eșec (`FAILED`): în realitate rezultatul e necunoscut; reluarea trimite aceleași chei de idempotență, deci un furnizor real care le respectă nu încasează de două ori. Dacă încasarea reușește, dar inserarea rezultatului în baza de date eșuează, banii rămân încasați cu plata `PENDING` (se loghează id-urile pentru reconciliere manuală).
-- **Rezultat necunoscut după timeout și rezervări fără anulare**: un timeout la _captare_ (după o autorizare reușită) lasă plata `FAILED` cu id-ul rezervării păstrat; dacă furnizorul a încasat totuși, nimic nu reconciliază automat (webhook-ul doar loghează), iar o comandă anulată apoi nu se rambursează (`wasPaid` e fals). Portul `PaymentGateway` nu are `void`/anulare a rezervării, deci o rezervare rămasă pe jumătate se eliberează doar la furnizor. Captarea la ramburs nu e idempotentă în mock (a doua confirmare dă 409).
-- **Aceeași cheie de idempotență la fiecare reluare** (`pay:<orderId>`, trimisă și furnizorului): mock-urile rețin doar succesele, dar un furnizor real poate returna din cache același refuz o perioadă; ar fi nevoie de o cheie per încercare (`pay:<orderId>:<n>`, cu contor salvat), cu aceeași cheie doar după un timeout.
-- **Webhook-urile doar se reconciliază**: nu schimbă starea plății sau a comenzii (sursa de adevăr e răspunsul sincron al gateway-ului); un eveniment în dezacord se loghează. Ramburs-ul nu are timestamp în semnătură (livrare reluabilă; e inofensiv, fiindcă webhook-ul nu are efecte). Endpoint-ul nu are limită de cereri.
-- **Rambursarea la ramburs și plata sunt simulate imediat**: la `CASH_ON_DELIVERY` banii se consideră încasați la plată (în realitate, la livrare); rambursarea e mereu integrală (fără rambursări parțiale).
-- **Fereastra de rambursare PayPal (180 de zile) se măsoară de la crearea plății**, nu de la momentul captării (nu există coloană separată); o plată reluată după un eșec își păstrează data de creare.
-- **Un singur furnizor per metodă de plată și o singură plată per comandă** (nu există plată în rate, plată parțială sau schimbarea metodei după plasare). Prag de sumă per furnizor în cenți, fără monedă (la fel ca la comenzi). Nu există listare a tuturor plăților pentru ADMIN.
-- **Modulul `payments` aduce un eveniment `OrderCancelled` doar prin numele și forma lui** (contract minim declarat în `RefundOnOrderCancelled`), fără dependență de tipurile modulului `ordering`; dacă `ordering` ar redenumi evenimentul sau câmpul `wasPaid`, compilatorul nu avertizează (testele de integrare da).
+- Furnizorii sunt mock-uri în memorie: fără apeluri de rețea și **fără stare între porniri**. O plată încasată înainte de o repornire nu mai poate fi rambursată (rambursarea dă 502, iar plata rămâne `CAPTURED`). Același lucru se aplică plăților create de `npm run db:seed`: după repornirea aplicației, mock-urile nu le mai cunosc.
+- Fără reconciliere automată: o plată rămasă `PENDING` blochează o nouă plată cu 409 `PAYMENT_IN_PROGRESS`; una `REFUNDING` nu se reia singură; o rambursare refuzată la anulare nu e reîncercată. Un timeout e tratat ca eșec (`FAILED`), deși rezultatul la furnizor e necunoscut; o rezervare rămasă pe jumătate nu se poate anula (portul nu are `void`).
+- Aceeași cheie de idempotență (`pay:<orderId>`) la fiecare reluare; un furnizor real ar putea reda un refuz din cache.
+- Webhook-urile doar se reconciliază (nu schimbă starea plății), nu se deduplică pe `eventId`, folosesc un singur secret pentru toți furnizorii și nu au limită de cereri.
+- La ramburs, banii se consideră încasați la plată (în realitate, la livrare); rambursarea e mereu integrală; fereastra PayPal de 180 de zile se măsoară de la crearea plății. Un singur furnizor per metodă de plată și o singură plată per comandă (fără rate sau plată parțială).
 
-## Limitări cunoscute (Iterația 5, livrări)
+**Livrări (mock-uri)**
 
-- **Curierii sunt mock-uri în memorie**: nu fac apeluri de rețea și **nu păstrează starea între porniri**. Un colet preluat înainte de o repornire nu mai e cunoscut de mock: urmărirea lui eșuează (502), iar `GET /orders/:id/shipment` întoarce ultima stare salvată. Ridicarea din magazin e un „curier” local (fără apel extern), cu aceeași limită pentru codul de ridicare.
-- **Tarifele sunt în cod** (`STANDARD_SHIPPING_RATES`), nu în configurare, în cenți și fără monedă (aceeași valoare pentru RON, EUR și USD); nu există greutate sau dimensiuni pe produse (numărul de bucăți ține loc de greutate), nici zone sau tarife pe țară. Livrarea standard gratuită se decide după valoarea mărfii _înainte_ de reducere.
-- **Cotația (`GET /shipping/quote`) se bazează pe coșul curent**: totalul comenzii folosește costul calculat la plasare, deci un coș modificat între cotație și plasare schimbă costul. Costul livrat unei comenzi existente nu se recalculează.
-- **Fără reconciliere sau reluare automată**: o livrare rămasă `PENDING` (procesul a căzut între revendicare și răspunsul curierului) blochează o nouă expediere cu **409** `SHIPMENT_IN_PROGRESS` încă 2 minute, apoi e considerată abandonată și se reia (curierul primește aceeași cheie de idempotență, deci regăsește un colet deja creat); două reluări simultane ale unui `PENDING` abandonat pot ajunge amândouă la curier, dar doar una salvează rezultatul și trece comanda în `SHIPPED`; dacă curierul a preluat coletul, dar salvarea rezultatului eșuează, id-urile se loghează pentru reconciliere manuală. Un timeout e tratat ca eșec (`FAILED`), deși rezultatul la curier e necunoscut; aceeași cheie de idempotență (`ship:<orderId>`) se trimite la fiecare reluare, iar mock-urile rețin doar succesele.
-- **Portul `CourierService` nu are anulare de colet**: dacă o comandă e anulată după ce curierul a preluat coletul, dar înainte de `SHIPPED`, coletul rămâne la curier, iar livrarea rămâne `CREATED` (eroarea tranziției ajunge la ADMIN).
-- **Fiecare `GET /orders/:id/shipment` cât timp coletul e în tranzit apelează curierul** (fără cache sau limitare): cu un curier real, cererile repetate ale clienților s-ar transforma în apeluri externe.
-- **Urmărirea se face doar la cerere** (`GET /orders/:id/shipment`), fără webhook-uri de la curier, și **nu schimbă comanda**: `DELIVERED` la curier nu trece comanda în `DELIVERED` (rămâne la ADMIN, prin `PATCH`), iar `RETURNED` nu declanșează nimic.
-- **O singură livrare per comandă** (un singur colet): nu există livrare parțială, schimbarea curierului sau a adresei după expediere, anularea unei livrări, nici listare a tuturor livrărilor pentru ADMIN.
-- **Adresa și numele destinatarului se trimit curierului** (date personale, ca la orice curier real); nu se loghează, dar se păstrează în comandă.
+- Curierii sunt mock-uri în memorie, fără stare între porniri: urmărirea unui colet preluat înainte de repornire eșuează (502), iar `GET /orders/:id/shipment` întoarce ultima stare salvată (valabil și pentru coletele din seed). Ridicarea din magazin e un „curier” local.
+- O livrare rămasă `PENDING` (cădere în timpul expedierii) blochează o nouă expediere 2 minute (409), apoi se reia cu aceeași cheie de idempotență. Un timeout e tratat ca eșec.
+- Portul `CourierService` nu are anulare de colet: o comandă anulată după preluarea coletului îl lasă la curier. Fiecare `GET /orders/:id/shipment` cât timp coletul e în tranzit apelează curierul (fără cache). Urmărirea e doar la cerere și nu mută comanda în `DELIVERED` (rămâne la ADMIN, prin `PATCH`). O singură livrare (un colet) per comandă.
+- Cotația (`GET /shipping/quote`) se bazează pe coșul curent: un coș modificat între cotație și plasare schimbă costul.
 
-## Limitări cunoscute (Iterația 5, notificări)
+**Notificări**
 
-- **Canalele sunt simulate**: nu există furnizori reali de email, SMS sau push și nici date de contact (email, telefon, token de dispozitiv); destinatarul e doar id-ul utilizatorului. Adăugarea unui canal real cere o fabrică și un implementor nou, plus datele de contact ale clientului.
-- **Livrarea evenimentelor e în proces, fără outbox transacțional sau reluare**: dacă procesul cade între salvarea tranziției comenzii și scrierea notificării, notificarea se pierde (fără job de reconciliere); un eveniment procesat de două ori ar produce notificări duplicate (fără deduplicare). Un canal care eșuează se loghează, dar eșecul nu se salvează în istoric.
-- **`PromoNotification` există (a doua variantă a abstracției din Bridge, acoperită de teste), dar niciun flux sau endpoint nu o declanșează încă** (nu există campanii).
-- **Preferințe simple**: o singură listă de canale per utilizator, aceeași pentru toate tipurile de notificare; fără ore de liniște, fără limită de frecvență, fără dezabonare per tip. Cât timp clientul nu a ales nimic se folosește `EMAIL`. Salvări simultane ale preferințelor: ultima scriere câștigă.
-- **Textele sunt fixe și în română, fără diacritice** (fără șabloane configurabile sau traduceri); notificarea de expediere nu include numărul de urmărire (evenimentul `OrderShipped` nu îl poartă); suma e afișată fără conversie de monedă.
-- **Mesajele despre bani sunt prudente**: la anularea unei comenzi platite textul spune „dacă plata a fost încasată, suma ți se va returna”, fiindcă notificarea nu știe dacă rambursarea a reușit; o rambursare eșuată nu produce o notificare (comanda rămâne `CANCELLED`, vezi limitările plăților).
-- **Notificările rulează în handlerul evenimentului**: canalele unui client pleacă în paralel, dar `publish` așteaptă abonatul, deci un outbox lent întârzie răspunsul HTTP al tranziției (și rambursarea, abonată după notificări); nu există coadă asincronă.
-- **Istoricul nu se poate șterge sau marca drept citit**, nu are filtre pe canal sau tip, iar un ADMIN nu poate vedea notificările altor clienți; notificările se șterg în cascadă odată cu utilizatorul.
-- **Ordinea notificărilor depinde de ordinea abonării la `EventBus`**: abonatul de notificări trebuie înregistrat înaintea celui de rambursare (în `composition-root.ts`), altfel _banii au fost returnați_ ar apărea înaintea _anulată_ (testul de integrare o verifică).
+- Canalele sunt simulate (scriu în `notifications_log` și în log, fără date de contact): destinatarul e id-ul utilizatorului. Un canal real cere o fabrică, un implementor și datele de contact ale clientului.
+- `PromoNotification` există și e testată, dar niciun flux nu o declanșează (nu există campanii). Preferințele sunt o listă simplă de canale per utilizator (implicit `EMAIL`); textele sunt fixe, în română, fără diacritice, iar notificarea de expediere nu include numărul de urmărire.
+- Mesajul de anulare a unei comenzi plătite e prudent („dacă plata a fost încasată...”), iar o rambursare eșuată nu produce notificare. Istoricul nu se poate șterge sau marca drept citit, nu are filtre, iar un eșec de canal nu se salvează în istoric.
 
-## Limitări cunoscute (Iterația 6)
+**Comenzi de administrare (Command)**
 
-- **Checkout nu e atomic peste comandă și plată**: dacă plata eșuează (402), comanda rămâne `NEW` cu stocul rezervat, nu se anulează singură și clientul nu o poate anula (doar ADMIN, prin `CANCEL_ORDER`); nu există expirare a comenzilor neplătite. `POST /checkout` nu are cheie de idempotență: o repetare după un timeout de rețea găsește coșul gol (nu comandă de două ori), dar clientul nu află rezultatul cererii inițiale decât citind comenzile.
-- **Re-comanda nu rezervă nimic**: prețul și stocul se verifică la moment, iar la checkout se verifică din nou. Un articol dezactivat de ADMIN apare ca indisponibil (`NOT_FOUND`).
-- **Istoricul comenzilor admin e global**: fără filtre (după actor, tip, dată), fără retenție sau ștergere. `actor_id` nu are cheie străină (auditul supraviețuiește ștergerii utilizatorului). Dacă procesul cade (sau baza de date nu răspunde) între efect și închiderea înregistrării, comanda rămâne `PENDING` deși efectul s-a aplicat (nu există reconciliere automată); în al doilea caz răspunsul HTTP spune corect `SUCCEEDED` și eroarea se loghează. Dacă salvarea _rezultatului unei anulări_ eșuează, anularea rămâne marcată (nu se aplică de două ori), dar fără `undoResult`. Identitatea adminului e în istoric, nu în logul „Status comanda schimbat” al comenzilor făcute prin comenzi admin.
-- **Doar aceste cinci operații trec prin comenzi**: `POST/PATCH/DELETE /products` și restul administrării catalogului nu sunt auditate și nu se pot anula. `PATCH /products` citește și rescrie tot rândul (inclusiv stocul), deci poate suprascrie o ajustare concurentă; schimbările de preț/stoc/activare din comenzi sunt atomice și condiționate.
-- **Anulările pot fi refuzate**: `undo` pentru preț și activare cere ca valoarea să fie încă cea setată de comandă, iar cel pentru stoc cere ca ajustarea inversă să încapă în 0..maxim; în caz contrar `UNDO_CONFLICT` (comanda rămâne anulabilă, iar ADMIN poate anula întâi comanda mai nouă).
-- **Un produs dezactivat dispare din catalog pentru toți** (inclusiv ADMIN: nu există listare a produselor inactive, se reactivează după id, din istoric) și nu poate fi pus în coș; un coș care îl conținea deja îl afișează fără acel articol, iar checkout-ul răspunde ca la un coș gol (422), dacă nu mai are alte articole. `POST /products` nu poate crea direct un produs inactiv.
-- **`CHANGE_ORDER_STATUS` acceptă doar `DELIVERED`** (`CANCELLED` se cere prin `CANCEL_ORDER`, iar `PATCH` îl mapează singur); `DELIVERED` nu declanșează nimic la curier (livrarea la curier și starea comenzii rămân independente).
+- Doar cinci operații trec prin comenzi (preț, stoc, activare/dezactivare produs, anulare comandă, schimbare status); restul administrării catalogului nu e auditat și nu se poate anula.
+- `CANCEL_ORDER` și `CHANGE_ORDER_STATUS` sunt neanulabile prin decizie (rambursare, stoc și notificări nu se „desfac”). `undo` pentru preț, stoc și activare poate fi refuzat cu `UNDO_CONFLICT` dacă starea s-a schimbat între timp.
+- Dacă procesul cade între efect și închiderea înregistrării, comanda rămâne `PENDING` deși efectul s-a aplicat (fără reconciliere). Un produs dezactivat dispare din catalog pentru toți, inclusiv ADMIN (se reactivează după id, din istoric), iar `POST /products` nu poate crea direct un produs inactiv.
+
+**Date demo și teste**
+
+- `npm run db:seed` ridică limita anti-frauda doar în procesul lui, ca să creeze cele 6 comenzi demo; comenzile se generează o singură dată (dacă clientul demo are deja comenzi, nu se adaugă altele).
+- `npm run smoke` lasă comenzile create în baza de date (API-ul nu are ștergere de comenzi) și consumă 3 cereri din limita `/auth` la fiecare rulare.
+
+## Licență
+
+[MIT](LICENSE)

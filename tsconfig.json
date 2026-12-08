@@ -20,5 +20,5 @@
     "sourceMap": true,
     "noEmit": true
   },
-  "include": ["src", "tests", "prisma", "prisma.config.ts", "vitest.config.mts"]
+  "include": ["src", "tests", "prisma", "scripts", "prisma.config.ts", "vitest.config.mts"]
 }

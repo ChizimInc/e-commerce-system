@@ -31,12 +31,16 @@ export const cartOpenApi: OpenApiFragment = {
       get: {
         tags: ['Cart'],
         summary: 'Cosul curent, cu total calculat',
+        description:
+          'Cosul utilizatorului autentificat (gol daca nu a adaugat nimic), cu liniile, pretul curent din catalog si totalul. Un articol dezactivat sau sters din catalog nu mai apare.',
         security: bearerSecurity,
         responses: { '200': jsonResponse('Cosul', ref('Cart')), '401': common['401'] },
       },
       delete: {
         tags: ['Cart'],
         summary: 'Goleste cosul',
+        description:
+          'Scoate toate liniile din cosul utilizatorului; nu afecteaza stocul sau comenzile.',
         security: bearerSecurity,
         responses: { '200': jsonResponse('Cosul gol', ref('Cart')), '401': common['401'] },
       },
@@ -47,7 +51,10 @@ export const cartOpenApi: OpenApiFragment = {
         summary: 'Adauga un produs sau un pachet (aduna cantitatea daca exista deja)',
         description: 'Valideaza existenta in catalog si stocul disponibil.',
         security: bearerSecurity,
-        requestBody: jsonBody(addCartItemSchema, { itemId: '<id produs sau pachet>', quantity: 2 }),
+        requestBody: jsonBody(addCartItemSchema, {
+          itemId: '00000000-0000-4000-8000-000000000001',
+          quantity: 2,
+        }),
         responses: {
           '200': jsonResponse('Cosul actualizat', ref('Cart')),
           ...common,
@@ -61,6 +68,8 @@ export const cartOpenApi: OpenApiFragment = {
       patch: {
         tags: ['Cart'],
         summary: 'Modifica cantitatea unui articol din cos',
+        description:
+          'Seteaza cantitatea (nu o aduna) si valideaza din nou stocul disponibil din catalog.',
         security: bearerSecurity,
         parameters: [itemIdParam],
         requestBody: jsonBody(updateCartItemSchema, { quantity: 3 }),
@@ -74,6 +83,8 @@ export const cartOpenApi: OpenApiFragment = {
       delete: {
         tags: ['Cart'],
         summary: 'Sterge un articol din cos',
+        description:
+          'Scoate linia produsului sau pachetului din cos; restul cosului ramane neschimbat.',
         security: bearerSecurity,
         parameters: [itemIdParam],
         responses: {

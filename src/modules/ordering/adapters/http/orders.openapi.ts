@@ -71,6 +71,8 @@ export const ordersOpenApi: OpenApiFragment = {
       get: {
         tags: ['Orders'],
         summary: 'Istoricul comenzilor mele (cele mai noi primele)',
+        description:
+          'Paginat cu `limit` si `offset`; contine doar comenzile clientului autentificat (FR12).',
         security: bearerSecurity,
         parameters: queryParameters(listOrdersQuerySchema),
         responses: {
@@ -127,11 +129,11 @@ export const ordersOpenApi: OpenApiFragment = {
         summary: 'Schimba statusul unei comenzi, doar fara efect real (ADMIN)',
         description:
           'Se poate seta direct doar DELIVERED (din SHIPPED) si CANCELLED (din NEW sau PAID; o comanda platita se ramburseaza si ajunge in REFUNDED, iar stocul se repune). ' +
-          'PAID, SHIPPED si REFUNDED au efecte reale (banii, coletul) si NU se seteaza de aici: 422 STATUS_CHANGE_NOT_ALLOWED; se ating doar prin plata (POST /orders/{id}/payment), expediere (POST /orders/{id}/shipment) si anulare. ' +
+          'PAID, SHIPPED si REFUNDED au efecte reale (banii, coletul), iar NEW nu e o tranzitie: NU se seteaza de aici (422 STATUS_CHANGE_NOT_ALLOWED); se ating doar prin plata (POST /orders/{id}/payment), expediere (POST /orders/{id}/shipment) si anulare. ' +
           'Cererea ruleaza ca o comanda de administrare si apare in istoric (GET /admin/commands), si cand e refuzata. Orice alta tranzitie invalida: 422 INVALID_ORDER_TRANSITION.',
         security: bearerSecurity,
         parameters: [idPathParam('Id-ul comenzii')],
-        requestBody: jsonBody(changeOrderStatusSchema, { status: 'PAID' }),
+        requestBody: jsonBody(changeOrderStatusSchema, { status: 'DELIVERED' }),
         responses: {
           '200': jsonResponse('Comanda actualizata', ref('Order')),
           '400': invalid,

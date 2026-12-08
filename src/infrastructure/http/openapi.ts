@@ -33,6 +33,8 @@ const systemOpenApi: OpenApiFragment = {
       get: {
         tags: ['System'],
         summary: 'Starea aplicatiei si a bazei de date',
+        description:
+          'Verificare de viabilitate, publica (fara token): 200 daca aplicatia si PostgreSQL raspund, 503 daca baza de date nu raspunde in 3 secunde.',
         responses: {
           '200': {
             description: 'Aplicatia si baza de date functioneaza',
@@ -81,8 +83,14 @@ function buildDocument(parts: readonly OpenApiFragment[]): JsonObject {
       title: 'E-commerce System API',
       version: '0.1.0',
       description:
-        'Sistem de e-commerce cu arhitectura hexagonala (TPSS + ASS). ' +
-        'Rutele protejate cer antetul `Authorization: Bearer <token>`.',
+        'Sistem de e-commerce cu arhitectura hexagonala (TPSS + ASS). Operatiile sunt grupate pe module (tag-uri).\n\n' +
+        '**Autentificare:** `POST /auth/login` intoarce `accessToken`; apasa **Authorize** si lipeste-l (fara prefixul `Bearer`). ' +
+        'Rutele cu lacat cer antetul `Authorization: Bearer <token>`; rutele de administrare cer rolul ADMIN ' +
+        '(conturile ADMIN se creeaza doar prin `npm run db:seed`).\n\n' +
+        '**Erori:** toate au forma `{ "error": { "code", "message", "details"? } }`; `code` e stabil si citibil de masina. ' +
+        'Conventii: 400 date invalide, 401 fara token, 403 rol insuficient, 404 inexistent (sau al altui client), ' +
+        '409 conflict de stare, 422 regula de business incalcata, 429 prea multe cereri, 502/504 furnizor extern (plata, curier).\n\n' +
+        '**Sume:** in cenți (numar intreg) plus moneda; furnizorii de plata si curierii sunt mock-uri locale.',
     },
     tags: parts.flatMap((fragment) => fragment.tags ?? []),
     paths: merge((fragment) => fragment.paths),
