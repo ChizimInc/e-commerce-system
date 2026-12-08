@@ -253,6 +253,18 @@ describe('CartService', () => {
       expect(replaced.lines.map((l) => l.itemId)).toEqual([keyboardId]);
     });
 
+    it('un cos cu doar articole disparute din catalog arata gol, deci nu blocheaza re-comanda (fara CART_NOT_EMPTY)', async () => {
+      await ctx.cart.addItem(USER, keyboardId, 1);
+      await ctx.catalogAdmin.deleteProduct(keyboardId);
+      expect((await ctx.cart.getCart(USER)).itemCount).toBe(0);
+
+      const replaced = await ctx.cart.replaceItems(USER, [{ itemId: mouseId, quantity: 1 }], {
+        overwrite: false,
+      });
+
+      expect(replaced.lines.map((l) => l.itemId)).toEqual([mouseId]);
+    });
+
     it('refuza linii duplicate si articole inexistente', async () => {
       await expect(
         ctx.cart.replaceItems(

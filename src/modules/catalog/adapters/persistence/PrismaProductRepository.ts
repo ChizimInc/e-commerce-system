@@ -128,13 +128,14 @@ export class PrismaProductRepository implements ProductRepository {
 
   async adjustStock(id: string, delta: number): Promise<Product | null> {
     // Conditia e in UPDATE: stocul ramane in [0, MAX_STOCK] si la ajustari concurente cu comenzile.
-    const { count } = await this.prisma.product.updateMany({
-      where: { id, stock: { gte: Math.max(0, -delta), lte: MAX_STOCK - Math.max(0, delta) } },
-      data: { stock: { increment: delta } },
-    });
+    // Un UPDATE ... RETURNING: stocul raportat e exact cel produs de aceasta ajustare, chiar daca o comanda il schimba imediat dupa.
+    const updated = await this.prisma.$queryRaw<{ id: string }[]>`
+      UPDATE products SET stock = stock + ${delta}
+      WHERE id = ${id}::uuid AND stock >= ${Math.max(0, -delta)} AND stock <= ${MAX_STOCK - Math.max(0, delta)}
+      RETURNING id`;
     const row = await this.prisma.product.findUnique({ where: { id } });
     if (!row) return null;
-    if (count === 0) throw stockOutOfRange(row.stock, delta);
+    if (updated.length === 0) throw stockOutOfRange(row.stock, delta);
     return toDomain(row);
   }
 }

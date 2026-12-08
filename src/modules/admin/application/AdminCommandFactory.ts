@@ -1,6 +1,6 @@
-import { DomainError } from '../../../shared';
 import {
   COMMAND_TYPES,
+  CorruptCommandHistoryError,
   type AdminCommand,
   type CommandType,
   type JsonObject,
@@ -15,11 +15,8 @@ import {
   SetProductActiveCommand,
 } from './commands/productCommands';
 
-function corrupt(field: string): DomainError {
-  return new DomainError(
-    `Parametrii comenzii din istoric nu au campul "${field}"`,
-    'COMMAND_STATE_CORRUPT',
-  );
+function corrupt(field: string): CorruptCommandHistoryError {
+  return new CorruptCommandHistoryError(`Parametrii comenzii din istoric nu au campul "${field}"`);
 }
 
 function str(params: JsonObject, key: string): string {
@@ -68,7 +65,7 @@ export class AdminCommandFactory {
   /** Reconstruieste comanda dintr-o inregistrare a istoricului (ca anularea sa mearga si dupa o repornire). */
   fromRecord(type: CommandType, params: JsonObject): AdminCommand {
     if (!COMMAND_TYPES.includes(type)) {
-      throw new DomainError(`Tip de comanda necunoscut: ${type}`, 'COMMAND_STATE_CORRUPT');
+      throw new CorruptCommandHistoryError(`Tip de comanda necunoscut: ${type}`);
     }
     switch (type) {
       case 'CHANGE_PRODUCT_PRICE':

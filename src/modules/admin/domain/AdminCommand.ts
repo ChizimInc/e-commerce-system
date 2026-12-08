@@ -85,3 +85,16 @@ export abstract class IrreversibleCommand implements AdminCommand {
     return Promise.reject(notUndoable(this.type));
   }
 }
+
+/**
+ * Starea salvata in istoric nu se poate citi (camp lipsa, tip necunoscut): un defect al datelor, nu o greseala a clientului.
+ * Nu e o `DomainError`, deci HTTP raspunde 500 (si se logheaza), nu 422; comanda ramane anulabila.
+ */
+export class CorruptCommandHistoryError extends Error {
+  readonly code = 'COMMAND_STATE_CORRUPT';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'CorruptCommandHistoryError';
+  }
+}

@@ -8,8 +8,14 @@ import {
   type Logger,
   type Principal,
 } from '../../../shared';
-import { notUndoable } from '../domain/AdminCommand';
-import type { CommandError, CommandRecord } from '../domain/CommandRecord';
+import {
+  CorruptCommandHistoryError,
+  notUndoable,
+  type CommandOutcome,
+  type CommandType,
+  type JsonObject,
+} from '../domain/AdminCommand';
+import type { CommandError, CommandFinish, CommandRecord } from '../domain/CommandRecord';
 import type { AdminCommands, CommandHistoryPage, CommandRequest } from '../ports/in/AdminCommands';
 import type { CommandHistory } from '../ports/out/CommandHistory';
 import type { AdminCommandFactory } from './AdminCommandFactory';
@@ -38,7 +44,7 @@ export class AdminCommandInvoker implements AdminCommands {
     const id = this.ids.next();
 
     // Inregistrarea apare ca PENDING INAINTE de efect: daca procesul cade la mijloc, in istoric ramane urma incercarii.
-    await this.records.begin({
+    const pending: CommandRecord = {
       id,
       actorId: principal.userId,
       type: command.type,
@@ -53,19 +59,42 @@ export class AdminCommandInvoker implements AdminCommands {
       undoneAt: null,
       undoneBy: null,
       undoResult: null,
-    });
+    };
+    await this.records.begin(pending);
 
+    let outcome: CommandOutcome;
     try {
-      const outcome = await command.execute();
-      await this.records.finish(id, {
-        status: 'SUCCEEDED',
-        result: outcome.result,
-        undoState: command.reversible ? outcome.undoState : null,
-        error: null,
-        finishedAt: this.clock(),
-      });
-      this.logger.info('Comanda admin executata', { commandId: id, type: command.type });
+      outcome = await command.execute();
     } catch (error) {
+      await this.closeAsFailed(id, command.type, error);
+      throw error;
+    }
+
+    // Efectul s-a aplicat: de aici incolo o eroare la scrierea istoricului NU mai inseamna "comanda a esuat".
+    const finish: CommandFinish = {
+      status: 'SUCCEEDED',
+      result: outcome.result,
+      undoState: command.reversible ? outcome.undoState : null,
+      error: null,
+      finishedAt: this.clock(),
+    };
+    try {
+      await this.records.finish(id, finish);
+    } catch (error) {
+      // Inregistrarea ramane PENDING (la fel ca la o cadere a procesului), dar raspunsul spune adevarul: comanda a reusit.
+      this.logger.error('Comanda admin executata, dar istoricul nu a putut fi inchis', {
+        commandId: id,
+        type: command.type,
+        error,
+      });
+      return { ...pending, ...finish };
+    }
+    this.logger.info('Comanda admin executata', { commandId: id, type: command.type });
+    return this.require(id);
+  }
+
+  private async closeAsFailed(id: string, type: CommandType, error: unknown): Promise<void> {
+    try {
       await this.records.finish(id, {
         status: 'FAILED',
         result: null,
@@ -73,10 +102,15 @@ export class AdminCommandInvoker implements AdminCommands {
         error: describe(error),
         finishedAt: this.clock(),
       });
-      this.logger.warn('Comanda admin esuata', { commandId: id, type: command.type });
-      throw error;
+    } catch (closeError) {
+      // Nu mascam eroarea originala a comenzii cu una de la scrierea istoricului.
+      this.logger.error('Comanda admin esuata, iar istoricul nu a putut fi inchis', {
+        commandId: id,
+        type,
+        error: closeError,
+      });
     }
-    return this.require(id);
+    this.logger.warn('Comanda admin esuata', { commandId: id, type });
   }
 
   async history(
@@ -107,21 +141,28 @@ export class AdminCommandInvoker implements AdminCommands {
     if (!claimed) {
       throw new ConflictError(`Comanda ${commandId} a fost deja anulata`, 'COMMAND_ALREADY_UNDONE');
     }
+    let result: JsonObject;
     try {
       if (!record.undoState) {
-        throw new DomainError(
+        throw new CorruptCommandHistoryError(
           `Comanda ${commandId} nu are starea necesara anularii`,
-          'COMMAND_STATE_CORRUPT',
         );
       }
-      const result = await this.factory
-        .fromRecord(record.type, record.params)
-        .undo(record.undoState);
-      await this.records.completeUndo(commandId, result);
+      result = await this.factory.fromRecord(record.type, record.params).undo(record.undoState);
     } catch (error) {
-      // Anularea a esuat (ex. UNDO_CONFLICT): comanda ramane anulabila, nu "pe jumatate anulata".
+      // Anularea a esuat (ex. UNDO_CONFLICT) FARA sa aplice nimic: comanda ramane anulabila, nu "pe jumatate anulata".
       await this.records.releaseUndo(commandId);
       throw error;
+    }
+    // Efectul anularii s-a aplicat: revendicarea ramane (altfel o a doua anulare ar aplica ajustarea inversa de doua ori).
+    try {
+      await this.records.completeUndo(commandId, result);
+    } catch (error) {
+      this.logger.error('Comanda admin anulata, dar rezultatul anularii nu a putut fi salvat', {
+        commandId,
+        type: record.type,
+        error,
+      });
     }
     this.logger.info('Comanda admin anulata', { commandId, type: record.type });
     return this.require(commandId);

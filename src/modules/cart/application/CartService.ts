@@ -47,7 +47,8 @@ export class CartService implements CartUseCases {
     { overwrite }: { overwrite: boolean },
   ): Promise<PricedCart> {
     const existing = await this.carts.findByUserId(userId);
-    if (existing && !existing.isEmpty && !overwrite) {
+    // "Gol" = nu are nicio linie vizibila: un cos cu doar articole disparute din catalog arata gol, deci nu blocheaza re-comanda.
+    if (existing && !overwrite && (await this.price(existing)).lines.length > 0) {
       throw new ConflictError(
         'Cosul curent nu e gol: goleste-l sau cere explicit inlocuirea lui',
         'CART_NOT_EMPTY',

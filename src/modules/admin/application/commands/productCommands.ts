@@ -1,5 +1,10 @@
-import { ConflictError, DomainError } from '../../../../shared';
-import type { AdminCommand, CommandOutcome, JsonObject } from '../../domain/AdminCommand';
+import { ConflictError } from '../../../../shared';
+import {
+  CorruptCommandHistoryError,
+  type AdminCommand,
+  type CommandOutcome,
+  type JsonObject,
+} from '../../domain/AdminCommand';
 import type { ProductAdministration } from '../../ports/out/ProductAdministration';
 
 /** Valoare numerica / booleana din starea salvata in istoric; o stare corupta e o eroare, nu un `undefined` ignorat. */
@@ -15,11 +20,8 @@ export function booleanIn(state: JsonObject, key: string): boolean {
   return value;
 }
 
-function corrupt(key: string): DomainError {
-  return new DomainError(
-    `Starea de anulare din istoric nu are campul "${key}"`,
-    'COMMAND_STATE_CORRUPT',
-  );
+function corrupt(key: string): CorruptCommandHistoryError {
+  return new CorruptCommandHistoryError(`Starea de anulare din istoric nu are campul "${key}"`);
 }
 
 /** O anulare refuzata fiindca starea s-a schimbat dupa comanda: nu calcam peste modificarea mai noua. */

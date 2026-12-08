@@ -421,4 +421,113 @@ describe('Comenzile de administrare (Command)', () => {
       await expect(invoker.undoLast(admin)).rejects.toMatchObject({ code: 'NOTHING_TO_UNDO' });
     });
   });
+  describe('erori la scrierea istoricului (efectul s-a aplicat deja)', () => {
+    /** Istoric care esueaza la cerere, ca sa simulam o baza cazuta DUPA ce comanda si-a facut efectul. */
+    class FlakyHistory extends InMemoryCommandHistory {
+      failFinishWith: 'SUCCEEDED' | 'FAILED' | null = null;
+      failCompleteUndo = false;
+
+      override finish(...args: Parameters<InMemoryCommandHistory['finish']>): Promise<void> {
+        if (this.failFinishWith === args[1].status) {
+          return Promise.reject(new Error('baza indisponibila'));
+        }
+        return super.finish(...args);
+      }
+
+      override completeUndo(
+        ...args: Parameters<InMemoryCommandHistory['completeUndo']>
+      ): Promise<void> {
+        return this.failCompleteUndo
+          ? Promise.reject(new Error('baza indisponibila'))
+          : super.completeUndo(...args);
+      }
+    }
+
+    let flaky: FlakyHistory;
+    let flakyInvoker: AdminCommandInvoker;
+
+    beforeEach(() => {
+      flaky = new FlakyHistory();
+      flakyInvoker = new AdminCommandInvoker(
+        new AdminCommandFactory(
+          new CatalogProductAdministration(new ProductMaintenanceService(products, silentLogger)),
+          orders,
+        ),
+        flaky,
+        new SequentialIdGenerator(9000),
+        () => now,
+        silentLogger,
+      );
+    });
+
+    it('istoric care nu se poate inchide dupa un efect REUSIT: comanda nu e raportata ca esuata (raspuns SUCCEEDED, inregistrarea ramane PENDING)', async () => {
+      flaky.failFinishWith = 'SUCCEEDED';
+
+      const record = await flakyInvoker.execute(admin, {
+        type: 'ADJUST_STOCK',
+        productId: PRODUCT,
+        delta: 3,
+      });
+
+      expect(record).toMatchObject({ status: 'SUCCEEDED', result: { stock: 8 }, error: null });
+      expect(await stock()).toBe(8);
+      expect((await flaky.findById(record.id))?.status).toBe('PENDING');
+    });
+
+    it('istoric care nu se poate inchide dupa un esec: se propaga eroarea comenzii, nu cea a istoricului', async () => {
+      flaky.failFinishWith = 'FAILED';
+
+      await expect(
+        flakyInvoker.execute(admin, { type: 'ADJUST_STOCK', productId: PRODUCT, delta: -50 }),
+      ).rejects.toMatchObject({ code: 'STOCK_OUT_OF_RANGE' });
+    });
+
+    it('rezultatul anularii nu se poate salva: efectul ramane aplicat o singura data, iar comanda nu se mai anuleaza', async () => {
+      const done = await flakyInvoker.execute(admin, {
+        type: 'ADJUST_STOCK',
+        productId: PRODUCT,
+        delta: 10,
+      });
+      flaky.failCompleteUndo = true;
+
+      const undone = await flakyInvoker.undo(admin, done.id);
+
+      expect(undone.undoneAt).not.toBeNull();
+      expect(await stock()).toBe(5);
+      await expect(flakyInvoker.undo(admin, done.id)).rejects.toMatchObject({
+        code: 'COMMAND_ALREADY_UNDONE',
+      });
+      expect(await stock()).toBe(5); // nu 5 - 10 (refuzat) si nici dubla anulare
+    });
+
+    it('o stare de anulare ilizibila e un defect al datelor (nu eroare de client) si comanda ramane anulabila', async () => {
+      const done = await flakyInvoker.execute(admin, {
+        type: 'CHANGE_PRODUCT_PRICE',
+        productId: PRODUCT,
+        amount: 7_000,
+      });
+      await flaky.begin({
+        ...done,
+        id: uuid(777),
+        params: { productId: PRODUCT }, // lipseste `amount`
+        undoState: { previousAmount: 'x', amount: 7_000 },
+        status: 'PENDING',
+        result: null,
+        finishedAt: null,
+      });
+      await flaky.finish(uuid(777), {
+        status: 'SUCCEEDED',
+        result: {},
+        undoState: { previousAmount: 'x', amount: 7_000 },
+        error: null,
+        finishedAt: now,
+      });
+
+      const error: unknown = await flakyInvoker.undo(admin, uuid(777)).catch((e: unknown) => e);
+
+      expect(error).toMatchObject({ code: 'COMMAND_STATE_CORRUPT' });
+      expect(error).not.toBeInstanceOf(DomainError); // HTTP: 500, nu 422
+      expect((await flaky.findById(uuid(777)))?.undoneAt).toBeNull();
+    });
+  });
 });

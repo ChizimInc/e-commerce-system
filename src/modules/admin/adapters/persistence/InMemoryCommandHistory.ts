@@ -84,7 +84,7 @@ export class InMemoryCommandHistory implements CommandHistory {
   releaseUndo(id: string): Promise<void> {
     const index = this.indexOf(id);
     const current = this.records[index];
-    if (current && current.undoResult === null) {
+    if (current) {
       this.records[index] = copy({ ...current, undoneAt: null, undoneBy: null });
     }
     return Promise.resolve();
